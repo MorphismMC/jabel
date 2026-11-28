@@ -1,2 +1,4 @@
 jdk:
-  - openjdk12
+  - openjdk21
+install:
+  - ./gradlew publishToMavenLocal
