@@ -40,7 +40,8 @@ class JabelGradlePluginFunctionalTest {
 
         Path src = projectDir.resolve("src/main/java/demo/Sample.java");
         Files.createDirectories(src.getParent());
-        Files.writeString(src, """
+        String source = Runtime.version().feature() >= 21
+                ? """
                 package demo;
 
                 public record Sample(String name, int value) {
@@ -53,7 +54,24 @@ class JabelGradlePluginFunctionalTest {
                         };
                     }
                 }
-                """);
+                """
+                : """
+                package demo;
+
+                public record Sample(String name, int value) {
+                    public static String describe(Object o) {
+                        if (o instanceof Sample s) {
+                            var prefix = switch (s.value()) {
+                                case 0 -> "zero";
+                                default -> s.name();
+                            };
+                            return prefix + ":" + s.value();
+                        }
+                        return o == null ? "null" : "other";
+                    }
+                }
+                """;
+        Files.writeString(src, source);
 
         BuildResult result = GradleRunner.create()
                 .withProjectDir(projectDir.toFile())

@@ -88,7 +88,8 @@ class JabelMavenPluginIntegrationTest {
         Path out = tempDir.resolve("classes");
         Files.createDirectories(src.getParent());
         Files.createDirectories(out);
-        Files.writeString(src, """
+        String source = Runtime.version().feature() >= 21
+                ? """
                 package demo;
 
                 public record MavenDemo(String label, int value) {
@@ -100,7 +101,24 @@ class JabelMavenPluginIntegrationTest {
                         };
                     }
                 }
-                """);
+                """
+                : """
+                package demo;
+
+                public record MavenDemo(String label, int value) {
+                    public String describe(Object o) {
+                        if (o instanceof MavenDemo demo) {
+                            var tag = switch (demo.value()) {
+                                case 0 -> "zero";
+                                default -> demo.label();
+                            };
+                            return tag + ":" + demo.value();
+                        }
+                        return o == null ? "null" : "other";
+                    }
+                }
+                """;
+        Files.writeString(src, source);
 
         Path javacBin = Path.of(System.getProperty("java.home"), "bin",
                 System.getProperty("os.name").toLowerCase().contains("win") ? "javac.exe" : "javac");
