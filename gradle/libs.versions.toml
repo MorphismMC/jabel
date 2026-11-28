@@ -6,7 +6,7 @@ shadow = "9.6.1"
 foojay = "1.0.0"
 maven = "3.10.2"
 mavenPluginAnnotations = "3.16.0"
-plexusUtils = "3.5.1"
+plexusUtils = "4.2.0"
 javaxInject = "1"
 
 [libraries]
