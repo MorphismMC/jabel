@@ -6,7 +6,7 @@ shadow = "9.6.1"
 foojay = "1.0.0"
 maven = "3.10.2"
 mavenPluginAnnotations = "3.16.0"
-plexusUtils = "4.2.0"
+plexusXml = "4.2.0"
 javaxInject = "1"
 
 [libraries]
@@ -19,9 +19,8 @@ junit4 = { module = "junit:junit", version.ref = "junit4" }
 maven-plugin-api = { module = "org.apache.maven:maven-plugin-api", version.ref = "maven" }
 maven-core = { module = "org.apache.maven:maven-core", version.ref = "maven" }
 maven-plugin-annotations = { module = "org.apache.maven.plugin-tools:maven-plugin-annotations", version.ref = "mavenPluginAnnotations" }
-plexus-utils = { module = "org.codehaus.plexus:plexus-utils", version.ref = "plexusUtils" }
+plexus-xml = { module = "org.codehaus.plexus:plexus-xml", version.ref = "plexusXml" }
 javax-inject = { module = "javax.inject:javax.inject", version.ref = "javaxInject" }
 
 [plugins]
 shadow = { id = "com.gradleup.shadow", version.ref = "shadow" }
-foojay-resolver = { id = "org.gradle.toolchains.foojay-resolver-convention", version.ref = "foojay" }

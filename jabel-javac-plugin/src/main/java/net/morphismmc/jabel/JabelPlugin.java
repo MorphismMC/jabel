@@ -10,7 +10,7 @@ import com.sun.source.util.Plugin;
 import java.util.List;
 
 /**
- * Jabel v2 {@code javac} compiler plugin.
+ * Jabel {@code javac} compiler plugin.
  */
 public final class JabelPlugin implements Plugin {
 

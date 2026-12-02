@@ -1,9 +1,12 @@
-import net.morphismmc.jabel.buildlogic.AuditJava8BytecodeTask
-import net.morphismmc.jabel.buildlogic.JabelBuildConstants
+import jabel.AuditJava8BytecodeTask
+import jabel.JabelBuildConstants
 
 plugins {
-    id("jabel.example-conventions")
+    java
 }
+
+group = providers.gradleProperty("jabel.group").get()
+version = providers.gradleProperty("jabel.version").get()
 
 java {
     toolchain.languageVersion.set(JavaLanguageVersion.of(25))

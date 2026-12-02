@@ -1,17 +1,45 @@
-.DS_Store
-
 .gradle
-
 build/
-target/
+!**/src/**/build/
+.kotlin
+hs_err_pid*
+replay_pid*
+*.log
 
+### IntelliJ IDEA ###
 .idea/
-out/
+*.iws
 *.iml
 *.ipr
-*.iws
+out/
+!**/src/**/out/
 
-
-.project
+### Eclipse ###
+.apt_generated
 .classpath
-.settings/
+.factorypath
+.project
+.settings
+.springBeans
+.sts4-cache
+bin/
+!**/src/**/bin/
+
+### NetBeans ###
+/nbproject/private/
+/nbbuild/
+/dist/
+/nbdist/
+/.nb-gradle/
+
+### VS Code ###
+.vscode/
+
+### Devin ###
+.devin/
+
+### Mac OS ###
+.DS_Store
+
+### Windows ###
+Thumbs.db

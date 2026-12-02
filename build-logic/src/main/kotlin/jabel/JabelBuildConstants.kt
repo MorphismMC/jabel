@@ -1,4 +1,4 @@
-package net.morphismmc.jabel.buildlogic
+package jabel
 
 object JabelBuildConstants {
     // Keep in sync with the canonical list in jabel-javac-plugin:

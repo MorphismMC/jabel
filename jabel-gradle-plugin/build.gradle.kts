@@ -6,8 +6,8 @@ import org.gradle.api.tasks.WriteProperties
 import org.gradle.process.CommandLineArgumentProvider
 
 plugins {
-    id("jabel.java-conventions")
-    id("jabel.publishing-conventions")
+    id("jabel.java-library")
+    id("jabel.publishing")
     `java-gradle-plugin`
 }
 

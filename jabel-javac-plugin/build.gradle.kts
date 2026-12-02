@@ -1,8 +1,8 @@
-import net.morphismmc.jabel.buildlogic.JabelBuildConstants
+import jabel.JabelBuildConstants
 
 plugins {
-    id("jabel.java-conventions")
-    id("jabel.publishing-conventions")
+    id("jabel.java-library")
+    id("jabel.publishing")
     alias(libs.plugins.shadow)
 }
 

@@ -28,7 +28,6 @@ import java.util.Set;
  */
 final class CompilationLifecycleListener implements TaskListener {
 
-    private final JavacTask task;
     private final Trees trees;
     private final Elements elements;
     private final Set<String> phantomBinaryNames;
@@ -41,16 +40,11 @@ final class CompilationLifecycleListener implements TaskListener {
             LoweringContext loweringContext,
             JavacInternals.FeatureUnlockLease featureLease
     ) {
-        this.task = task;
         this.trees = Trees.instance(task);
         this.elements = task.getElements();
         this.phantomBinaryNames = phantomBinaryNames;
         this.loweringContext = loweringContext;
         this.featureLease = featureLease;
-    }
-
-    @Override
-    public void started(TaskEvent e) {
     }
 
     @Override

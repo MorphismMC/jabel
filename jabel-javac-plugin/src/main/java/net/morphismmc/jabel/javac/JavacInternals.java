@@ -294,7 +294,6 @@ final class JavacInternals {
      * current {@code Context} when {@code PRIMITIVE_PATTERNS} is unlocked so javac does not force
      * primitive {@code switch} selectors to {@code java.lang.Object} / emit {@code NULLCHK}.
      */
-    @SuppressWarnings({"unchecked", "rawtypes"})
     public static void configureTransPatternsTarget(Object context, Set<String> unlockedFeatures) {
         if (context == null || unlockedFeatures == null || !unlockedFeatures.contains("PRIMITIVE_PATTERNS")) {
             return;
@@ -315,19 +314,7 @@ final class JavacInternals {
                 return;
             }
 
-            Enum<?> targetToUse = jdk23;
-            try {
-                Field defaultField = targetClass.getDeclaredField("DEFAULT");
-                defaultField.setAccessible(true);
-                Object defaultVal = defaultField.get(null);
-                if (defaultVal instanceof Enum<?> defaultEnum
-                        && defaultEnum.getClass() == jdk23.getClass()
-                        && defaultEnum.ordinal() >= jdk23.ordinal()) {
-                    targetToUse = defaultEnum;
-                }
-            } catch (NoSuchFieldException ignored) {
-                // Fall back to JDK1_23 when Target.DEFAULT is absent.
-            }
+            Enum<?> targetToUse = getTargetToUse(jdk23, targetClass);
 
             Class<?> contextClass = Class.forName("com.sun.tools.javac.util.Context");
             Class<?> transPatternsClass = Class.forName("com.sun.tools.javac.comp.TransPatterns");
@@ -345,6 +332,23 @@ final class JavacInternals {
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException("Failed to configure TransPatterns target", e);
         }
+    }
+
+    private static Enum<?> getTargetToUse(Enum<?> jdk23, Class<?> targetClass) throws IllegalAccessException {
+        Enum<?> targetToUse = jdk23;
+        try {
+            Field defaultField = targetClass.getDeclaredField("DEFAULT");
+            defaultField.setAccessible(true);
+            Object defaultVal = defaultField.get(null);
+            if (defaultVal instanceof Enum<?> defaultEnum
+                    && defaultEnum.getClass() == jdk23.getClass()
+                    && defaultEnum.ordinal() >= jdk23.ordinal()) {
+                targetToUse = defaultEnum;
+            }
+        } catch (NoSuchFieldException ignored) {
+            // Fall back to JDK1_23 when Target.DEFAULT is absent.
+        }
+        return targetToUse;
     }
 
     public static void reportWarning(Object context, String message) {
@@ -377,7 +381,7 @@ final class JavacInternals {
      * compact source files' implicit {@code import module java.base} succeeds without enabling the
      * full module system or loosening {@code --release 8} API boundaries.
      */
-    @SuppressWarnings({"unchecked", "rawtypes"})
+    @SuppressWarnings("unchecked")
     public static void configureImplicitClassJavaBaseImports(Object context, Set<String> unlockedFeatures) {
         if (context == null || unlockedFeatures == null || !unlockedFeatures.contains("IMPLICIT_CLASSES")) {
             return;

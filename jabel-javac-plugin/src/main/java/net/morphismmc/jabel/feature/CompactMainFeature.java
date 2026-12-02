@@ -41,11 +41,6 @@ public final class CompactMainFeature implements LanguageFeature {
     }
 
     @Override
-    public int order() {
-        return 500;
-    }
-
-    @Override
     public Set<String> featureNames() {
         return FEATURES;
     }

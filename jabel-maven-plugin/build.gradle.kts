@@ -13,8 +13,8 @@ import org.gradle.api.tasks.WriteProperties
 import org.gradle.process.CommandLineArgumentProvider
 
 plugins {
-    id("jabel.java-conventions")
-    id("jabel.publishing-conventions")
+    id("jabel.java-library")
+    id("jabel.publishing")
 }
 
 description = "Maven plugin and lifecycle extension automating Jabel compiler configuration."
@@ -23,13 +23,13 @@ dependencies {
     compileOnly(libs.maven.plugin.api)
     compileOnly(libs.maven.core)
     compileOnly(libs.maven.plugin.annotations)
-    compileOnly(libs.plexus.utils)
+    compileOnly(libs.plexus.xml)
     compileOnly(libs.javax.inject)
 
     testImplementation(libs.maven.plugin.api)
     testImplementation(libs.maven.core)
     testImplementation(libs.maven.plugin.annotations)
-    testImplementation(libs.plexus.utils)
+    testImplementation(libs.plexus.xml)
     testImplementation(libs.javax.inject)
 }
 
