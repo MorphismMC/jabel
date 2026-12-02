@@ -53,9 +53,20 @@ toolchains are independent of the daemon JVM.
                                # (user: ci-deploy, password: $CI_DEPLOY_TOKEN)
 ```
 
-Group/version come from `gradle.properties` (`jabel.group`, `jabel.version`),
-not `-Pversion`. Dependencies are managed in `gradle/libs.versions.toml`.
+Group comes from `gradle.properties` (`jabel.group`). `jabel.version` uses a
+`-SNAPSHOT` bootstrap before the first tag (`2.0.0-SNAPSHOT`), is set to the
+release target (`X.Y.Z`) by Release Please PRs, and effective development versions are
+derived from git state in `build.gradle.kts` (HEAD tagged `vX.Y.Z` → `X.Y.Z`;
+untagged declared target → `X.Y.Z-SNAPSHOT`; latest tag `vX.Y.Z-<pre>` →
+`X.Y.Z-SNAPSHOT`; otherwise `<latest tag, patch + 1>-SNAPSHOT` via
+`git describe --abbrev=0`, which keeps the configuration-cache fingerprint
+stable), so no post-release bump commit exists. `-Pjabel.version=X.Y.Z` pins
+verbatim (the release pipeline uses it).
+Dependencies are managed in `gradle/libs.versions.toml`.
 `shadowJar` produces the publishable JAR; `jar` emits an `unshaded` classifier.
+All archives (`jabel`, `sources`, `javadoc`) are built reproducibly
+(`isReproducibleFileOrder`, no preserved timestamps) and hashed into
+`SHA256SUMS.txt` during release packaging.
 The shaded JAR is exposed to `example` via the consumable `jabelShadedPlugin`
 configuration (`project(":", configuration = "jabelShadedPlugin")`).
 
@@ -214,28 +225,48 @@ hard requirements, not suggestions:
   `missingOpensException` (call sites catch `InaccessibleObjectException`). Flags
   stay the primary path — the fallback uses internals hacks and must stay
   best-effort, never the only mechanism. All `Test` JVMs and the `example`
-  compile run *with* `jabelAddOpens`, so the flagless Reflect path is **not
-  covered by CI** — verify it manually with `javac --release 8 -processorpath
-  <shadowJar>` and no `--add-opens`.
+  compile run *with* `jabelAddOpens`; `.github/workflows/ci.yml` covers the
+  flagless `javac --release 8 -processorpath <shadowJar>` Reflect path via
+  `.github/scripts/smoke-reflect.sh` (still verify locally when changing
+  `shadowJar` or `JavacInternals`).
   The shaded jar is a multi-release JAR (`Multi-Release: true` manifest +
   relocated `META-INF/versions/*`) — keep both when touching `shadowJar`.
 
 ## Commit style
 
-Short imperative subject lines (see `git log`), e.g. "Support JDK 20 and JDK 21".
-No conventional-commit prefix requirement.
+We follow [Conventional Commits](https://www.conventionalcommits.org/) (e.g.,
+`feat:`, `fix:`, `feat!:`, `docs:`, `build:`, `ci:`, `refactor:`, `perf:`,
+`test:`, `chore:`). Commit types drive versioning and changelog generation via
+**Release Please** (`release-please-config.json`).
 
 ## CI / release notes
 
-- `.github/workflows/ci.yml` runs `./gradlew clean check` on a single JDK 25
-  host — the Gradle daemon needs 21+ anyway (`gradle-open-java-format` 21.x
-  floor) and cross-JDK coverage comes from toolchains: JDK 8/17/21/25 toolchain
-  legs (incl. `testJdk17`/`testJdk21`) are provisioned by the foojay resolver.
-- `.github/workflows/release.yml` runs on `v*` tag pushes and `workflow_dispatch`
-  (with `dry_run` support): a `verify` -> (`publish-maven`, `github-release`)
-  pipeline under `environment: release` that runs `clean check assemble`,
-  publishes `net.morphismmc:jabel` to
-  `https://repo.morphismmc.net/releases` (`ci-deploy` / `CI_DEPLOY_TOKEN`),
-  creates/updates the GitHub Release with JARs + `SHA256SUMS.txt`, and writes
-  `$GITHUB_STEP_SUMMARY` dashboards.
+- `.github/workflows/ci.yml` runs `./gradlew check shadowJar` plus
+  `.github/scripts/smoke-reflect.sh` (flagless `javac --release 8 -processorpath
+  <shadowJar>` Reflect smoke test) on a single JDK 25 host
+  (`gradle/actions/setup-gradle@v4`, triggered on `main` pushes,
+  `pull_request`, and `workflow_dispatch`) — the Gradle daemon needs 21+ anyway
+  (`gradle-open-java-format` 21.x floor) and cross-JDK coverage comes from
+  toolchains: JDK 8/17/21/25 toolchain legs (incl. `testJdk17`/`testJdk21`) are
+  provisioned by the foojay resolver.
+- `.github/dependabot.yml` schedules weekly grouped updates for `gradle`
+  (`chore(deps)`) and `github-actions` (`ci(deps)`).
+- `release-please-config.json` and `.release-please-manifest.json` drive
+  Release Please (`release-type: simple`, `bootstrap-sha` anchored at
+  `ad06a0be7d6f3bb41fdba149df21b4963036fe6c`, `initial-version: 2.0.0`,
+  `draft: true`, updating `CHANGELOG.md` plus generic markers in
+  `gradle.properties`, `README.md`, and `docs/configuration.md`).
+- `.github/workflows/release.yml` runs on `main` pushes and `workflow_dispatch`
+  (with `dry_run` and manual `version` recovery):
+  - `release-please` runs `googleapis/release-please-action@v4` using
+    `RELEASE_PLEASE_TOKEN` (falling back to `GITHUB_TOKEN`; setting a PAT
+    lets `CI` trigger automatically on Release Please PRs) to maintain the
+    release PR and create a draft GitHub Release (`vX.Y.Z`) on merge.
+  - `publish` runs under `environment: release` when `release_created == 'true'`
+    (or on `workflow_dispatch`) via `.github/scripts/publish-release.sh`: checks
+    out the release commit, runs `./gradlew check assemble` + `smoke-reflect.sh`,
+    stages the 3 Maven JARs (`jabel`, `sources`, `javadoc`) + `SHA256SUMS.txt`,
+    publishes `net.morphismmc:jabel` to `https://repo.morphismmc.net/releases`
+    (`ci-deploy` / `CI_DEPLOY_TOKEN`), uploads assets, appends the setup/checksum
+    block to the release notes, and publishes the draft release via `gh release edit --draft=false`.
 - `jitpack.yml` builds on `openjdk21` via `./gradlew publishToMavenLocal`.

@@ -6,8 +6,8 @@ plugins {
     java
 }
 
-group = providers.gradleProperty("jabel.group").get()
-version = providers.gradleProperty("jabel.version").get()
+group = "com.example"
+version = rootProject.version
 
 java {
     toolchain.languageVersion.set(JavaLanguageVersion.of(25))

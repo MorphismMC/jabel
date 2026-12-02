@@ -2,21 +2,15 @@ name: Release
 
 on:
   push:
-    tags:
-      - "v*"
+    branches: [main]
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (without leading v, e.g. 2.0.0)"
-        required: true
-        type: string
-      prerelease:
-        description: "Mark GitHub Release as prerelease (auto-enabled if version contains -)"
+        description: "Release version without leading v (for manual publish/recovery)"
         required: false
-        default: false
-        type: boolean
+        type: string
       dry_run:
-        description: "Verify build & preview artifacts without publishing"
+        description: "Verify build & preview release artifacts without publishing"
         required: false
         default: false
         type: boolean
@@ -25,246 +19,61 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 jobs:
-  verify:
-    name: Build & Verify
+  release-please:
+    name: Release Please
+    if: ${{ github.event_name == 'push' || (!inputs.dry_run && inputs.version == '') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
     outputs:
-      version: ${{ steps.meta.outputs.version }}
-      tag: ${{ steps.meta.outputs.tag }}
-      prerelease: ${{ steps.meta.outputs.prerelease }}
-      dry_run: ${{ steps.meta.outputs.dry_run }}
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      version: ${{ steps.release.outputs.version }}
+      sha: ${{ steps.release.outputs.sha }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: googleapis/release-please-action@v4
+        id: release
         with:
-          fetch-depth: 0
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "25"
-          cache: gradle
-
-      - name: Resolve release metadata
-        id: meta
-        shell: bash
-        env:
-          INPUT_VERSION: ${{ inputs.version }}
-          INPUT_PRERELEASE: ${{ inputs.prerelease }}
-          INPUT_DRY_RUN: ${{ inputs.dry_run }}
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          set -euo pipefail
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            VERSION="${INPUT_VERSION#v}"
-            TAG="v${VERSION}"
-            DRY_RUN="${INPUT_DRY_RUN:-false}"
-          else
-            TAG="${GITHUB_REF_NAME}"
-            VERSION="${TAG#v}"
-            DRY_RUN="false"
-          fi
-
-          if [ -z "$VERSION" ] || [[ "$VERSION" == *-SNAPSHOT ]]; then
-            echo "::error::Release version must be non-empty and must not end with -SNAPSHOT (got '$VERSION')."
-            exit 1
-          fi
-
-          if [ "$INPUT_PRERELEASE" = "true" ] || [[ "$VERSION" == *-* ]]; then
-            PRERELEASE="true"
-          else
-            PRERELEASE="false"
-          fi
-
-          {
-            echo "version=$VERSION"
-            echo "tag=$TAG"
-            echo "prerelease=$PRERELEASE"
-            echo "dry_run=$DRY_RUN"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Build & verify
-        env:
-          VERSION: ${{ steps.meta.outputs.version }}
-        run: ./gradlew --no-daemon -Pjabel.version="$VERSION" clean check assemble
-
-      - name: Stage release assets
-        shell: bash
-        env:
-          VERSION: ${{ steps.meta.outputs.version }}
-        run: |
-          set -euo pipefail
-          mkdir -p release-assets
-          cp \
-            "build/libs/jabel-${VERSION}.jar" \
-            release-assets/
-          (cd release-assets && sha256sum *.jar > SHA256SUMS.txt)
-
-      - name: Upload staged release assets
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-assets
-          path: release-assets/
-          retention-days: 7
-
-      - name: Write verification summary
-        shell: bash
-        env:
-          VERSION: ${{ steps.meta.outputs.version }}
-          TAG: ${{ steps.meta.outputs.tag }}
-          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
-          DRY_RUN: ${{ steps.meta.outputs.dry_run }}
-        run: |
-          set -euo pipefail
-          MODE="RELEASE"
-          if [ "$DRY_RUN" = "true" ]; then
-            MODE="DRY RUN"
-          fi
-
-          {
-            echo "## Build & Verification Summary ($MODE)"
-            echo ""
-            echo "| Field | Value |"
-            echo "| :--- | :--- |"
-            echo "| Version | \`$VERSION\` |"
-            echo "| Tag | \`$TAG\` |"
-            echo "| Prerelease | \`$PRERELEASE\` |"
-            echo "| Mode | \`$MODE\` |"
-            echo ""
-            echo "### Release Artifacts (SHA-256)"
-            echo ""
-            echo "| Artifact | SHA-256 |"
-            echo "| :--- | :--- |"
-            while read -r sha file; do
-              echo "| \`$file\` | \`$sha\` |"
-            done < release-assets/SHA256SUMS.txt
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  publish-maven:
-    name: Publish to Maven
-    needs: verify
-    if: ${{ needs.verify.outputs.dry_run != 'true' }}
+  publish:
+    name: Verify & Publish
+    needs: release-please
+    if: ${{ !cancelled() && ((needs.release-please.result == 'success' && needs.release-please.outputs.release_created == 'true') || (needs.release-please.result == 'skipped' && github.event_name == 'workflow_dispatch')) }}
     runs-on: ubuntu-latest
-    environment:
-      name: release
-      url: https://repo.morphismmc.net/releases
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "25"
-          cache: gradle
-
-      - name: Publish to MorphismMC Maven
-        env:
-          VERSION: ${{ needs.verify.outputs.version }}
-          GRADLE_PUBLISH_REPO_URL: https://repo.morphismmc.net/releases
-          GRADLE_PUBLISH_MAVEN_USER: ci-deploy
-          CI_DEPLOY_TOKEN: ${{ secrets.CI_DEPLOY_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [ -z "$CI_DEPLOY_TOKEN" ]; then
-            echo "::error::Missing CI_DEPLOY_TOKEN secret"
-            exit 1
-          fi
-          ./gradlew --no-daemon -Pjabel.version="$VERSION" publish
-
-      - name: Write Maven publish dashboard
-        shell: bash
-        env:
-          VERSION: ${{ needs.verify.outputs.version }}
-        run: |
-          set -euo pipefail
-          {
-            echo "## Maven Release Dashboard"
-            echo ""
-            echo "- **Repository**: https://repo.morphismmc.net/releases"
-            echo "- **Version**: \`$VERSION\`"
-            echo ""
-            echo "| Publication | Coordinates |"
-            echo "| :--- | :--- |"
-            echo "| \`jabel\` | \`net.morphismmc:jabel:${VERSION}\` |"
-            echo ""
-            echo "### Maven (\`pom.xml\`)"
-            echo ""
-            echo '```xml'
-            echo "<annotationProcessorPaths>"
-            echo "    <path>"
-            echo "        <groupId>net.morphismmc</groupId>"
-            echo "        <artifactId>jabel</artifactId>"
-            echo "        <version>${VERSION}</version>"
-            echo "    </path>"
-            echo "</annotationProcessorPaths>"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  github-release:
-    name: GitHub Release
-    needs: verify
-    if: ${{ needs.verify.outputs.dry_run != 'true' }}
-    runs-on: ubuntu-latest
+    timeout-minutes: 25
     permissions:
       contents: write
     environment:
       name: release
-      url: https://github.com/${{ github.repository }}/releases/tag/${{ needs.verify.outputs.tag }}
+      url: https://github.com/${{ github.repository }}/releases
     steps:
-      - name: Download staged release assets
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
         with:
-          name: release-assets
-          path: release-assets
+          ref: ${{ needs.release-please.outputs.sha || github.sha }}
+          fetch-depth: 0
 
-      - name: Create or update GitHub Release
-        shell: bash
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Verify & publish release
         env:
+          VERSION: ${{ needs.release-please.outputs.version || inputs.version }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+          RELEASE_SHA: ${{ needs.release-please.outputs.sha }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+          CI_DEPLOY_TOKEN: ${{ secrets.CI_DEPLOY_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ needs.verify.outputs.tag }}
-          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          set -euo pipefail
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --clobber
-          else
-            ARGS=("$TAG" release-assets/* --title "Jabel $TAG" --generate-notes)
-            if [ "$PRERELEASE" = "true" ]; then
-              ARGS+=(--prerelease)
-            fi
-            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-              ARGS+=(--target "$GITHUB_SHA")
-            fi
-            gh release create "${ARGS[@]}"
-          fi
-
-      - name: Write GitHub Release dashboard
-        shell: bash
-        env:
-          TAG: ${{ needs.verify.outputs.tag }}
-          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
-          RELEASE_URL: https://github.com/${{ github.repository }}/releases/tag/${{ needs.verify.outputs.tag }}
-        run: |
-          set -euo pipefail
-          {
-            echo "## GitHub Release Dashboard"
-            echo ""
-            echo "- **Release**: [$TAG]($RELEASE_URL)"
-            echo "- **Prerelease**: \`$PRERELEASE\`"
-            echo ""
-            echo "### Uploaded Assets"
-            echo ""
-            echo "| File | SHA-256 |"
-            echo "| :--- | :--- |"
-            while read -r sha file; do
-              echo "| \`$file\` | \`$sha\` |"
-            done < release-assets/SHA256SUMS.txt
-            echo "| \`SHA256SUMS.txt\` | Checksums manifest |"
-          } >> "$GITHUB_STEP_SUMMARY"
+        run: bash .github/scripts/publish-release.sh

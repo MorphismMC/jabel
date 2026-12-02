@@ -5,9 +5,10 @@ Detailed build-tool configuration, manual compiler flags, and `-Xplugin:jabel` o
 ## Gradle
 
 Add the MorphismMC Maven repository and wire `jabel` onto the
-annotation-processor path in `build.gradle.kts` with a JDK 17, 21, or 25
+annotation-processor path in `build.gradle.kts` with a JDK 17+
 toolchain:
 
+<!-- x-release-please-start-version -->
 ```kotlin
 plugins {
     java
@@ -20,7 +21,7 @@ repositories {
 
 java {
     toolchain {
-        languageVersion = JavaLanguageVersion.of(21) // or 17 / 25
+        languageVersion = JavaLanguageVersion.of(21) // JDK 17+ (e.g. 17, 21, 25)
     }
     sourceCompatibility = JavaVersion.VERSION_21 // IDE source language level
 }
@@ -33,6 +34,7 @@ tasks.compileJava {
     options.release.set(8)
 }
 ```
+<!-- x-release-please-end -->
 
 Jabel auto-starts from `-processorpath` and opens the required `jdk.compiler`
 packages at runtime, so neither `options.fork` nor `--add-opens` flags are
@@ -85,7 +87,7 @@ Add the MorphismMC Maven repository to your `pom.xml` and wire
             <path>
                 <groupId>net.morphismmc</groupId>
                 <artifactId>jabel</artifactId>
-                <version>2.0.0-SNAPSHOT</version>
+                <version>2.0.0-SNAPSHOT</version> <!-- x-release-please-version -->
             </path>
         </annotationProcessorPaths>
     </configuration>
@@ -129,6 +131,7 @@ add a `-Xplugin` compiler arg:
 
 Jabel auto-starts when `jabel` is present on `-processorpath`. To pass options explicitly, add `-Xplugin:jabel`:
 
+<!-- x-release-please-start-version -->
 ```shell
 javac --release 8 \
   -J--add-opens=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED \
@@ -138,10 +141,11 @@ javac --release 8 \
   -J--add-opens=jdk.compiler/com.sun.tools.javac.main=ALL-UNNAMED \
   -J--add-opens=jdk.compiler/com.sun.tools.javac.processing=ALL-UNNAMED \
   -J--add-opens=jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED \
-  -processorpath jabel-2.0.0-SNAPSHOT.jar \
+  -processorpath jabel-2.0.0.jar \
   "-Xplugin:jabel keep-sealed-metadata" \
   MyApp.java
 ```
+<!-- x-release-please-end -->
 
 The `-J--add-opens` flags are the preferred way to grant Jabel access to javac
 internals. If they cannot be supplied (e.g. javac launched in-process by an

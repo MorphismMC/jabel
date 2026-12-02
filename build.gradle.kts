@@ -11,7 +11,50 @@ plugins {
 }
 
 group = providers.gradleProperty("jabel.group").get()
-version = providers.gradleProperty("jabel.version").get()
+
+// jabel.version declares the release target (managed by Release Please on release PRs).
+// The effective version is derived from git state so development builds never
+// need a post-release version-bump commit:
+//   -Pjabel.version=X.Y.Z    -> X.Y.Z verbatim (the release pipeline pins it)
+//   HEAD tagged vX.Y.Z       -> X.Y.Z
+//   tag v{declared} absent   -> {declared}-SNAPSHOT (a release is still pending)
+//   latest tag vX.Y.Z-<pre>  -> X.Y.Z-SNAPSHOT (prerelease series still open)
+//   latest tag vX.Y.Z        -> X.Y.<Z+1>-SNAPSHOT
+// `git describe --abbrev=0` is deliberate: its output only changes when a new
+// tag lands, so routine commits don't churn the configuration-cache fingerprint.
+fun gitOutput(vararg args: String): String? = runCatching {
+    val exec = providers.exec {
+        commandLine("git", *args)
+        isIgnoreExitValue = true
+    }
+    if (exec.result.get().exitValue == 0) {
+        exec.standardOutput.asText.get().trim().ifEmpty { null }
+    } else {
+        null
+    }
+}.getOrNull()
+
+val declaredVersion = providers.gradleProperty("jabel.version").get().removeSuffix("-SNAPSHOT")
+
+version = gradle.startParameter.projectProperties["jabel.version"]
+    ?.toString()?.trim()?.removePrefix("v")?.ifEmpty { null }
+    ?: gitOutput("describe", "--tags", "--exact-match", "--match", "v[0-9]*")?.removePrefix("v")
+    ?: (
+        if (gitOutput("rev-parse", "-q", "--verify", "refs/tags/v$declaredVersion") == null) {
+            declaredVersion
+        } else {
+            gitOutput("describe", "--tags", "--abbrev=0", "--match", "v[0-9]*")
+                ?.let { Regex("""v(\d+)\.(\d+)\.(\d+)(?:-(.+))?""").matchEntire(it) }
+                ?.let { match ->
+                    if (match.groupValues[4].isEmpty()) {
+                        "${match.groupValues[1]}.${match.groupValues[2]}.${match.groupValues[3].toInt() + 1}"
+                    } else {
+                        "${match.groupValues[1]}.${match.groupValues[2]}.${match.groupValues[3]}"
+                    }
+                }
+                ?: declaredVersion
+        } + "-SNAPSHOT"
+    )
 
 // The root project IS the artifact — pin names so the published coordinate
 // stays net.morphismmc:jabel.
@@ -22,6 +65,12 @@ base {
 java {
     withSourcesJar()
     withJavadocJar()
+}
+
+// Byte-identical archives across runs so release SHA-256 checksums are reproducible.
+tasks.withType<AbstractArchiveTask>().configureEach {
+    isPreserveFileTimestamps = false
+    isReproducibleFileOrder = true
 }
 
 tasks.withType<JavaCompile>().configureEach {
@@ -114,7 +163,7 @@ val prepareEmptyProcDir = tasks.register("prepareEmptyProcDir") {
 }
 
 tasks.withType<Javadoc>().configureEach {
-    (options as StandardJavadocDocletOptions).addBooleanOption("-Xdoclint:none", true)
+    (options as StandardJavadocDocletOptions).addBooleanOption("Xdoclint:none", true)
 }
 
 tasks.named<JavaCompile>("compileTestJava") {
