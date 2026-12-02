@@ -4,9 +4,9 @@ Jabel allows writing Java 9–25 language syntax while targeting strict Java 8 (
 
 ## Built-In Feature Modules
 
-Each feature is implemented as a `LanguageFeature` in `jabel-javac-plugin` and can be selectively disabled via `disable=<id1,id2>` (or `disabledModules` in Gradle/Maven).
+Each feature is implemented as a `LanguageFeature` in `src/main/java/net/morphismmc/jabel/feature`.
 
-| ID | Introduced in | Lowering behavior |
+| Feature | Introduced in | Lowering behavior |
 | :--- | :--- | :--- |
 | `modern-syntax` | Java 9–16 | Frontend-only unlocks: `var`, switch expressions, text blocks, `instanceof` pattern matching, diamond anonymous classes, effectively final try-with-resources, `@SafeVarargs` on private methods, `DEPRECATION_ON_IMPORT` suppression, and local enums / static inner members. |
 | `private-interface-methods` | Java 9 | Rewrites private interface methods to `public synthetic` interface methods and updates call sites and method handles. |

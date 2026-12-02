@@ -18,18 +18,20 @@ no AST desugaring:
 2. **Pure ASM bytecode lowering** — intercepts `.class` output in-memory via a
    `JavaFileManager` wrapper and lowers it to `v52` classfiles.
 
-## Module map
+## Repo layout
 
-| Module | Type | Purpose |
-| :--- | :--- | :--- |
-| `jabel-javac-plugin` | Java + Shadow JAR | Self-contained `javac` `Plugin` (`net.morphismmc.jabel.JabelPlugin`). Contains the `javac` frontend, `lowering` ASM engine, and built-in `feature` set. ASM is shaded to `net.morphismmc.jabel.shaded.asm`. |
-| `jabel-gradle-plugin` | Java, `java-gradle-plugin` | Gradle plugin `net.morphismmc.jabel` automating `options.fork`, `--add-opens`, `--release 8`, and IDE sync. |
-| `jabel-maven-plugin` | Java, `maven-plugin` packaging | Maven plugin + `AbstractMavenLifecycleParticipant` that mutates `maven-compiler-plugin` config. |
-| `example` | Java (JUnit4) | End-to-end sample compiled by JDK 25 → v52 (`src/main/java`), executed on a real Java 8 HotSpot runtime (cross-JDK 17/21/25 matrix runs in `:jabel-javac-plugin:testJdkMatrix`). |
-| `build-logic` | Kotlin DSL convention plugins | Included build: `jabel.java-conventions`, `jabel.publishing-conventions`, `jabel.example-conventions`, shared constants, `AuditJava8BytecodeTask`. |
+The repository is a single-artifact build: **the root project IS the published
+artifact** `net.morphismmc:jabel` (`net.morphismmc.jabel.JabelPlugin`
+— `javac` frontend + `lowering` ASM engine + built-in `feature` set; ASM and
+`net.lenni0451:Reflect` shaded to `net.morphismmc.jabel.shaded.*`, multi-release
+JAR). Plugin sources live directly in `src/` at the repository root.
 
-Each module has its own `README.md` (usage/architecture) and `AGENTS.md`
-(working notes). Read the module-level `AGENTS.md` before editing that module.
+| Path | Purpose |
+| :--- | :--- |
+| `src/main/java/net/morphismmc/jabel/` | The plugin: `JabelPlugin`, `JabelConfig`, `javac/` frontend, `feature/` modules, `lowering/` ASM engine |
+| `src/test/java/` | JUnit 5 contract/boundary tests (`InMemoryCompilerHarness`, `BytecodeAuditor`, `ArchitectureBoundaryTest`) |
+| `example/` | End-to-end sample compiled by JDK 25 → v52, executed on a real Java 8 HotSpot runtime. Has its own `README.md` + `AGENTS.md` — read them before editing. |
+| `docs/` | `architecture.md`, `configuration.md`, `features.md` |
 
 ## Build & test
 
@@ -38,12 +40,12 @@ JDK toolchains (8, 17, 21, 25) are auto-provisioned.
 
 ```shell
 ./gradlew clean check          # full verification: unit tests, JDK 17/21/25
-                               # contract matrix, bytecode audit, plugin tests,
+                               # contract matrix, bytecode audit,
                                # real Java 8 runtime tests
 ./gradlew build                # assemble + check
-./gradlew :jabel-javac-plugin:testJdkMatrix   # contract tests on JDK 17/21/25
-./gradlew :jabel-javac-plugin:test            # contract tests on JDK 25 (default test JVM)
-./gradlew :example:test                       # runs on a Java 8 toolchain
+./gradlew testJdkMatrix        # contract tests on JDK 17/21/25
+./gradlew test                 # contract tests on JDK 25 (default test JVM)
+./gradlew :example:test        # runs on a Java 8 toolchain
 ./gradlew :example:auditExampleBytecode       # static v52 audit of example output
 ./gradlew publish              # publishes to https://repo.morphismmc.net/releases
                                # (user: ci-deploy, password: $CI_DEPLOY_TOKEN)
@@ -51,6 +53,9 @@ JDK toolchains (8, 17, 21, 25) are auto-provisioned.
 
 Group/version come from `gradle.properties` (`jabel.group`, `jabel.version`),
 not `-Pversion`. Dependencies are managed in `gradle/libs.versions.toml`.
+`shadowJar` produces the publishable JAR; `jar` emits an `unshaded` classifier.
+The shaded JAR is exposed to `example` via the consumable `jabelShadedPlugin`
+configuration (`project(":", configuration = "jabelShadedPlugin")`).
 
 ## Architecture constraints (enforced — do not break)
 
@@ -68,26 +73,150 @@ hard requirements, not suggestions:
 - javac internals are accessed by name (`Class.forName`) — never import
   `com.sun.tools.javac.*` in main sources.
 
+## Hard rules
+
+- **Package DAG is enforced by `ArchitectureBoundaryTest`** (bytecode + constant
+  pool scan) — see above.
+- **Never import `com.sun.tools.javac.*`** in main sources — access internals
+  reflectively through `JavacInternals` only. Compile-time coupling would break
+  `--release 8` compilation and defeat the design.
+- Synthetic members emitted into user bytecode keep the **`$jabel$` prefix** —
+  tooling (and tests) rely on it.
+- `InterceptingFileManager` must keep implementing `StandardJavaFileManager`
+  when the delegate does (`StandardInterceptingFileManager`), or Gradle
+  incremental compilation and javac integrations break.
+- Phantom stubs must stay sanitized (see `PhantomStubGenerator`): clamped to
+  `V1_8`, no private members, no `NestHost`/`NestMembers`/`PermittedSubclasses`,
+  no inner-class entries pointing outside the stub itself. Emitting richer
+  stubs drags JDK 24/25 internals into `ct.sym` lookups.
+- `SafeClassWriter.getCommonSuperClass` must consult `LoweringContext`'s
+  recorded hierarchy **before** `Class.forName` — user classes being compiled
+  are not loadable yet.
+
+## Key files
+
+| File | Role |
+| :--- | :--- |
+| `JabelPlugin` | `com.sun.source.util.Plugin` impl (`autoStart() == true`), entry point. |
+| `JabelConfig` | Immutable option model + `parse` of `-Xplugin:jabel` args. |
+| `javac/JavacFrontend` | Wiring: unlock features → wrap file manager → register listener. |
+| `javac/JavacInternals` | All javac reflection: `Source.Feature.minLevel` patching with ref-counted `FeatureUnlockLease`, `Preview$1` switch-map reset, `Context.ht` patching, cached `allowXxx` flag sync, `TransPatterns.target` bump for `PRIMITIVE_PATTERNS`. A `static` block probes deep access once at class-load time and runs the shaded-Reflect fallback (`Modules.openEntireModule` → private `Module.implAddOpens*`) when the probe fails — see Gotchas for the exact no-re-probe semantics. |
+| `javac/InterceptingFileManager` | Phantom-symbol injection (input) + `LoweringJavaFileObject` (output). |
+| `javac/PhantomStubGenerator` | Sanitized platform-class stubs cached per binary name. |
+| `javac/PhantomSymbolGuard` | `TreePathScanner` producing the "Cannot directly reference …" error. |
+| `javac/CompilationLifecycleListener` | Runs the guard after `ANALYZE`, records superclass/sealed metadata, closes the lease on `COMPILATION`. |
+| `lowering/BytecodeLoweringPipeline` | One-pass ASM chain in `BuiltInFeatures.ALL` order (first = outermost); clamps classfile version to `V1_8`. |
+| `lowering/ClassMetadata` | Pre-scan (private interface methods, `Record`/`PermittedSubclasses` attributes, ObjectMethods/SwitchBootstraps indy, `ExactConversionsSupport`, `MatchException`). |
+| `feature/BuiltInFeatures` | The canonical feature list — register new features here. |
+
+(All paths relative to `src/main/java/net/morphismmc/jabel/`.)
+
+## Adding a new feature module
+
+1. Create `feature/<Name>Feature implements LanguageFeature`:
+   - `featureNames()` — exact `Source.Feature` enum constant names (see
+     `javac/JavacInternals` docs; unknown names are skipped on older JDKs).
+   - `phantomSymbols()` — binary names of platform classes the frontend must
+     fake under `--release 8` (incl. `$`-nested, e.g. `java.lang.Enum$EnumDesc`).
+   - Position in `BuiltInFeatures.ALL` — the list order IS the `ClassVisitor`
+     chain order (first = outermost). `SwitchPatternFeature` must stay before
+     `PrimitivePatternFeature` (shared `usesSwitchBootstrapsIndy` handling).
+   - `needsTransformation()` — fast predicate on `ClassMetadata` (keep the
+     pre-scan cheap; add flags to `ClassMetadata.Scanner` if needed).
+   - `createVisitor()` — ASM visitor, or `null` for frontend-only features.
+2. Register it in `BuiltInFeatures.ALL`.
+3. If javac caches a boolean `allowXxx` flag for it, add the field→feature
+   mapping in `JavacInternals.CACHED_ALLOW_FIELD_TO_FEATURE` (inverted flags
+   follow the `DISABLE_FIELD_ALLOW_DEPRECATION_ON_IMPORT` pattern in
+   `syncCachedFeatureFlags`).
+4. Add forbidden output types to `BytecodeAuditor.FORBIDDEN_TYPES` and to
+   `forbiddenJava9Tokens` in `example/build.gradle.kts` (example audit) as needed.
+5. Tests: extend `JabelContractTest` (use `@EnabledForJreRange` when the syntax
+   needs a newer host javac). Cover: compile+audit, runtime semantics, and
+   phantom-symbol rejection if applicable.
+6. Update the option/module lists in `README.md`, `docs/features.md`, and
+   `docs/configuration.md`.
+
+## Testing details
+
+- Test JVMs get the 7 `--add-opens` flags automatically (`build.gradle.kts`).
+- `compileTestJava` uses an empty `annotationProcessorPath` (`prepareEmptyProcDir`)
+  so the plugin-under-test isn't discovered from `compileClasspath`.
+- Every compile helper that must produce valid output goes through
+  `InMemoryCompilerHarness.compileAndAudit` → `BytecodeAuditor.auditJava8Strict`.
+- `compileAndAudit` honors `keep-sealed-metadata` in `pluginArgs` when deciding
+  whether `PermittedSubclasses` is a violation.
+- `example` uses JUnit 4 and runs on JDK 8; plugin tests use JUnit 5.
+
 ## Conventions
 
-- Main code targets `options.release = 17` (see `jabel.java-conventions`);
-  modern Java (records, sealed types, switch expressions, text blocks) is used
-  freely in the plugin's own source.
+- Main code targets `options.release = 17`; modern Java (records, sealed
+  types, switch expressions, text blocks) is used freely in the plugin's own
+  source.
+- Formatting is enforced by Spotless + open-java-format (`spotlessCheck` runs
+  in `check`). Run `./gradlew spotlessApply` after editing sources.
+- Error Prone + NullAway run on `compileJava` (test code is exempt). All four
+  packages are `@NullMarked` via `package-info.java` — unannotated types are
+  non-null; use `@Nullable` (jspecify) deliberately. ASM visitor callbacks
+  that may return `null` get `@Nullable` return types; visitor classes whose
+  fields are populated by `visit*` callbacks suppress `NullAway.Init`.
+  Deliberate idioms (enum `ordinal()` for javac's preview switchmap / `Target`
+  ordering, identity `==` for javac symbol/FM matching, best-effort empty
+  catches) carry targeted `@SuppressWarnings` — do not "fix" them.
+- JetBrains annotations mark the non-null contracts: `@ApiStatus.Internal` on
+  the `javac`/`feature`/`lowering` packages and `JabelConfig` (the public API
+  is `JabelPlugin` + `-Xplugin` args only), `@Contract(pure = true)`/
+  `@CheckReturnValue`/`@Unmodifiable` on pure functions and immutable
+  collections. Do not add `@NotNull` — `@NullMarked` already makes it the
+  default.
 - All reflective javac access is centralized in `JavacInternals`. If you need
   another internal hook, add it there — don't scatter `Class.forName` calls.
 - Synthetic methods emitted into lowered bytecode use the `$jabel$` prefix
   (e.g. `$jabel$record$equals`, `$jabel$typeSwitch$0`, `$jabel$exact$*`,
   `$jabel$priv$<hash>$`).
-- The 7 `--add-opens` flags required by Jabel are duplicated in
-  `JavacInternals.REQUIRED_ADD_OPENS` (canonical list, in `jabel-javac-plugin`),
-  `JabelGradlePlugin.REQUIRED_ADD_OPENS`,
-  `MavenCompilerConfigurator.REQUIRED_ADD_OPENS`, and
-  `JabelBuildConstants.ADD_OPENS` (they ship in separate artifacts and cannot
-  share code). **Keep all four lists in sync** — `AddOpensParityTest` in the
-  Gradle/Maven plugin test suites asserts parity against the canonical list.
-- Tests: JUnit 5 for plugin modules, JUnit 4 in `example` (runs on JDK 8).
-  Compiler contract tests go through `InMemoryCompilerHarness` +
-  `BytecodeAuditor` — every lowered class must pass the strict v52 audit.
+- The 7 `--add-opens` flags preferred by Jabel are single-sourced as
+  `jabelAddOpens` in the root `build.gradle.kts`: used by test JVM `jvmArgs`,
+  read by `example` via `rootProject.extra`, and baked into the generated
+  `net.morphismmc.jabel.BuildConfig` class (buildconfig plugin) that
+  `JavacInternals` consumes. When the flags are absent,
+  `JavacInternals`' static initializer falls back to opening `jdk.compiler` at
+  runtime via the shaded `net.lenni0451:Reflect` library.
+
+## Gotchas
+
+- `Source.Feature.minLevel` is a mutable static enum field shared JVM-wide:
+  unlocking is ref-counted and restored by `FeatureUnlockLease.close()` on
+  `COMPILATION` finish — never leak it. Forked javac workers isolate this, so
+  `options.fork = true` remains the recommended (though no longer required)
+  build-tool setup.
+- Some `Source.Feature`s are *disabled* on newer JDKs (e.g.
+  `DEPRECATION_ON_IMPORT` is JDK9+); `FEATURES_DISABLED_ON_JDK8` maps them to
+  `JDK9` instead of `JDK8`.
+- `Preview$1.$SwitchMap$…$Feature` exists only on JDKs where the preview
+  machinery needs it — `loadPreviewSwitchMap` returns `null` there; don't
+  require it.
+- `SwitchPatternFeature` and `PrimitivePatternFeature` overlap on
+  `usesSwitchBootstrapsIndy` — primitive `switch` labels need both visitors;
+  their order in `BuiltInFeatures.ALL` matters (switch before primitive).
+- Record `equals`/`hashCode`/`toString` helpers must reproduce JDK
+  `ObjectMethods` exactly (float `compare`, `char[]` via `append(Object)`,
+  simple-name stripping incl. leading digits) — `JabelContractTest` pins this.
+- `JavacInternals`' static initializer probes `Context.ht` `setAccessible` once; on
+  `InaccessibleObjectException` it runs the shaded-Reflect fallback
+  (`net.lenni0451:Reflect` `Modules.openEntireModule`). There is **no re-probe**
+  after the fallback: `missingOpensException` is thrown from `static {}` only when
+  `openEntireModule` itself throws — which also poisons class initialization, so
+  subsequent compilations in the same daemon surface `NoClassDefFoundError`
+  instead. If the fallback silently no-ops (e.g. multi-release shading broken),
+  init succeeds and the *first actual internal call* raises
+  `missingOpensException` (call sites catch `InaccessibleObjectException`). Flags
+  stay the primary path — the fallback uses internals hacks and must stay
+  best-effort, never the only mechanism. All `Test` JVMs and the `example`
+  compile run *with* `jabelAddOpens`, so the flagless Reflect path is **not
+  covered by CI** — verify it manually with `javac --release 8 -processorpath
+  <shadowJar>` and no `--add-opens`.
+  The shaded jar is a multi-release JAR (`Multi-Release: true` manifest +
+  relocated `META-INF/versions/*`) — keep both when touching `shadowJar`.
 
 ## Commit style
 
@@ -101,8 +230,8 @@ No conventional-commit prefix requirement.
 - `.github/workflows/release.yml` runs on `v*` tag pushes and `workflow_dispatch`
   (with `dry_run` support): a `verify` -> (`publish-maven`, `github-release`)
   pipeline under `environment: release` that runs `clean check assemble`,
-  publishes all artifacts to `https://repo.morphismmc.net/releases`
-  (`ci-deploy` / `CI_DEPLOY_TOKEN`), creates/updates the GitHub Release with
-  JARs + `SHA256SUMS.txt`, and writes `$GITHUB_STEP_SUMMARY` dashboards.
+  publishes `net.morphismmc:jabel` to
+  `https://repo.morphismmc.net/releases` (`ci-deploy` / `CI_DEPLOY_TOKEN`),
+  creates/updates the GitHub Release with JARs + `SHA256SUMS.txt`, and writes
+  `$GITHUB_STEP_SUMMARY` dashboards.
 - `jitpack.yml` builds on `openjdk21` via `./gradlew publishToMavenLocal`.
-- `buildSrc/` was removed — build logic lives exclusively in `build-logic`.

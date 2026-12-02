@@ -27,59 +27,47 @@ See [Supported Language Features](docs/features.md) for the full feature list an
 
 ## Quick Start
 
-### Gradle (Recommended)
+### Gradle
 
-Add the MorphismMC Maven repository in `settings.gradle.kts`:
-
-```kotlin
-pluginManagement {
-    repositories {
-        maven("https://repo.morphismmc.net/releases")
-        gradlePluginPortal()
-    }
-}
-
-dependencyResolutionManagement {
-    repositories {
-        maven("https://repo.morphismmc.net/releases")
-        mavenCentral()
-    }
-}
-```
-
-Apply the Jabel plugin in `build.gradle.kts` with a JDK 17, 21, or 25 toolchain:
+Add the MorphismMC Maven repository, then put `jabel` on the
+annotation-processor path in `build.gradle.kts` with a JDK 17, 21, or 25 toolchain:
 
 ```kotlin
 plugins {
     java
-    id("net.morphismmc.jabel") version "2.0.0-SNAPSHOT"
+}
+
+repositories {
+    maven("https://repo.morphismmc.net/releases")
+    mavenCentral()
 }
 
 java {
     toolchain {
         languageVersion = JavaLanguageVersion.of(21) // or 17 / 25
     }
+    sourceCompatibility = JavaVersion.VERSION_21 // IDE language level
 }
 
-jabel {
-    // Optional configuration — see docs/configuration.md
+dependencies {
+    annotationProcessor("net.morphismmc:jabel:2.0.0-SNAPSHOT")
+}
+
+tasks.compileJava {
+    options.release.set(8)
 }
 ```
 
-The Gradle plugin automatically enables `options.fork`, injects the required `--add-opens` flags, sets `options.release = 8`, synchronizes IntelliJ IDEA / Eclipse source levels, and wires `jabel-javac-plugin`.
+Jabel auto-starts from `-processorpath` and opens the required `jdk.compiler`
+packages at runtime, so no `options.fork` or `--add-opens` flags are needed.
+(They remain the preferred mechanism when you control the javac JVM — see the
+[Configuration Reference](docs/configuration.md).)
 
 ### Maven
 
-Add the MorphismMC Maven repository and register `jabel-maven-plugin` as an extension (`<extensions>true</extensions>`):
+Add the MorphismMC Maven repository and wire `jabel` into `maven-compiler-plugin`:
 
 ```xml
-<pluginRepositories>
-    <pluginRepository>
-        <id>morphismmc</id>
-        <url>https://repo.morphismmc.net/releases</url>
-    </pluginRepository>
-</pluginRepositories>
-
 <repositories>
     <repository>
         <id>morphismmc</id>
@@ -90,22 +78,33 @@ Add the MorphismMC Maven repository and register `jabel-maven-plugin` as an exte
 <build>
     <plugins>
         <plugin>
-            <groupId>net.morphismmc</groupId>
-            <artifactId>jabel-maven-plugin</artifactId>
-            <version>2.0.0-SNAPSHOT</version>
-            <extensions>true</extensions>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-compiler-plugin</artifactId>
+            <configuration>
+                <release>8</release>
+                <annotationProcessorPaths>
+                    <path>
+                        <groupId>net.morphismmc</groupId>
+                        <artifactId>jabel</artifactId>
+                        <version>2.0.0-SNAPSHOT</version>
+                    </path>
+                </annotationProcessorPaths>
+            </configuration>
         </plugin>
     </plugins>
 </build>
 ```
 
-For full Gradle/Maven options, manual `maven-compiler-plugin` configuration, and raw `javac` / `-Xplugin:jabel` usage, see the [Configuration Reference](docs/configuration.md).
+For full Gradle/Maven options, forked-javac flag configuration, and raw `javac` / `-Xplugin:jabel` usage, see the [Configuration Reference](docs/configuration.md).
 
 ## IDE Support
 
-### Automatic IDE Synchronization (Gradle)
+### IDE Language Level
 
-`jabel-gradle-plugin` automatically configures IntelliJ IDEA (`idea.module` / `idea.project`) and Eclipse (`eclipse.jdt`, when the `eclipse` plugin is applied) so your editor uses the toolchain's source language level while keeping target bytecode at Java 8 (`1.8`). Set `jabel { configureIde = false }` to opt out.
+Keep the IDE's source language level on the toolchain JDK while targeting
+Java 8: in Gradle, set `java.sourceCompatibility` to the toolchain version
+(IntelliJ imports it); the `options.release = 8` on `compileJava` keeps the
+emitted bytecode at `v52`.
 
 ### IntelliJ IDEA API Inspection
 
@@ -120,5 +119,5 @@ When targeting `--release 8`, the compiler rejects Java 9+ standard library APIs
 ## Documentation
 
 - [Supported Language Features](docs/features.md) — feature matrix, module IDs, and `--release 8` behavior
-- [Configuration Reference](docs/configuration.md) — Gradle, Maven, manual `maven-compiler-plugin`, and raw `javac` options
+- [Configuration Reference](docs/configuration.md) — Gradle wiring, `maven-compiler-plugin` configuration, and raw `javac` options
 - [Architecture & Contributor Guide](docs/architecture.md) — v2 pipeline design, repository modules, and verification matrix

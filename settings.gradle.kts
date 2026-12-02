@@ -1,7 +1,6 @@
 enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
 
 pluginManagement {
-    includeBuild("build-logic")
     repositories {
         gradlePluginPortal()
         mavenCentral()
@@ -21,9 +20,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "jabel"
 
-include(
-    "jabel-javac-plugin",
-    "jabel-gradle-plugin",
-    "jabel-maven-plugin",
-    "example"
-)
+include("example")

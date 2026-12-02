@@ -10,20 +10,25 @@ Working notes for editing the example/verification module. Read the root
   executed on Java 8 — no `var`, lambdas are fine but nothing newer, JUnit 4
   only (`libs.junit4`).
 - **All feature examples live in `src/main/java`**: compiled by JDK 25 → `--release 8`
-  (cross-JDK 17/21/25 compiler compatibility is verified by `:jabel-javac-plugin:testJdkMatrix`).
+  (cross-JDK 17/21/25 compiler compatibility is verified by `./gradlew testJdkMatrix`).
 - Examples reference the shaded plugin through the `jabelPlugin` configuration
-  (`project(":jabel-javac-plugin", configuration = "jabelShadedPlugin")`) — not
-  the `jabel-gradle-plugin` DSL. This module validates the manual wiring path.
+  (`project(":", configuration = "jabelShadedPlugin")` — the root project is
+  the plugin artifact). This module validates the documented Gradle path in
+  `docs/configuration.md` end-to-end.
 - Every class produced in `src/main/java` must pass
-  `AuditJava8BytecodeTask` (`:example:auditExampleBytecode`); if you add a Java
+  `AuditJava8BytecodeTask` (declared in this module's `build.gradle.kts`,
+  `:example:auditExampleBytecode`); if you add a Java
   9+ API *call* (e.g. `List.of`) the compile will — correctly — fail under
   `--release 8`. Syntax-only features only.
 
 ## Wiring notes (`build.gradle.kts`)
 
 - `configureJabelCompilation(25)` sets: JDK 25 toolchain compiler, `release = 8`,
-  `UTF-8`, `fork`, `JabelBuildConstants.ADD_OPENS` via
-  `CommandLineArgumentProvider`, and `annotationProcessorPath = jabelPlugin`.
+  `UTF-8`, `fork`, the `jabelAddOpens` flags (defined in the root
+  `build.gradle.kts`, read via `rootProject.extra`) via `forkOptions.jvmArgs`,
+  and `annotationProcessorPath = jabelPlugin`. Don't wrap script `val`s in
+  `CommandLineArgumentProvider` lambdas — script-object captures break the
+  configuration cache.
 - `testImplementation` extends `implementation` and compiles/runs against the
   lowered `main` classes.
 - `compileTestJava` pins `sourceCompatibility/targetCompatibility = "8"` and a

@@ -18,6 +18,6 @@ jobs:
           java-version: ${{ matrix.java }}
       # Runs the full verification: unit + contract tests on JDK 17/21/25
       # toolchains (foojay-resolver auto-provisions them), strict v52 bytecode
-      # audits, Gradle/Maven plugin tests, and real Java 8 runtime tests.
+      # audits, and real Java 8 runtime tests.
       - name: Verify
         run: ./gradlew clean check

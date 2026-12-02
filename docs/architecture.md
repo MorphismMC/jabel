@@ -17,13 +17,13 @@ Jabel v2 replaces ByteBuddy instrumentation and AST-level desugaring with a deco
 2. **Pure ASM bytecode lowering backend (`net.morphismmc.jabel.lowering` & `net.morphismmc.jabel.feature`)**
    - Strictly isolated from `com.sun.tools.javac.*`, `com.sun.source.*`, and the `javac` frontend package (enforced at the bytecode level by `ArchitectureBoundaryTest`).
    - Uses Shadow-relocated ASM (`net.morphismmc.jabel.shaded.asm`) with zero external runtime dependencies.
-   - `ClassMetadata` pre-scans each class, `BytecodeLoweringPipeline` chains active `LanguageFeature` visitors in `order()` and clamps the classfile version (default `v52` / Java 8), and `SafeClassWriter` resolves common superclasses from recorded user hierarchy before falling back to `Class.forName`.
+   - `ClassMetadata` pre-scans each class, `BytecodeLoweringPipeline` chains active `LanguageFeature` visitors in `BuiltInFeatures.ALL` registration order and clamps the classfile version (default `v52` / Java 8), and `SafeClassWriter` resolves common superclasses from recorded user hierarchy before falling back to `Class.forName`.
    - `LoweringContext` carries `JabelConfig`, sealed permitted-subclass metadata, and the known-class hierarchy.
    - Any synthetic helper methods emitted into lowered bytecode use the `$jabel$` prefix (e.g. `$jabel$record$*`, `$jabel$typeSwitch$*`, `$jabel$exact$*`).
 
 ## Package Dependency DAG
 
-Three packages inside `jabel-javac-plugin` form an acyclic DAG enforced by `ArchitectureBoundaryTest`:
+Three packages inside `jabel` form an acyclic DAG enforced by `ArchitectureBoundaryTest`:
 
 ```text
 net.morphismmc.jabel            JabelPlugin, JabelConfig
@@ -40,17 +40,19 @@ net.morphismmc.jabel.lowering   Pure ASM lowering engine
 
 ## Repository Modules
 
+The repository is a single-artifact build — the **root project** is the
+published `net.morphismmc:jabel` JAR (`net.morphismmc.jabel.JabelPlugin`)
+combining the `javac` frontend, `lowering` ASM engine, built-in `feature` set,
+and Shadow-relocated ASM + `net.lenni0451:Reflect` (`net.morphismmc.jabel.shaded.*`).
+
 | Module | Purpose | Details |
 | :--- | :--- | :--- |
-| `jabel-javac-plugin` | Self-contained `javac` `Plugin` JAR (`net.morphismmc.jabel.JabelPlugin`) combining the `javac` frontend, `lowering` ASM engine, built-in `feature` set, and Shadow-relocated ASM (`net.morphismmc.jabel.shaded.asm`) | [Module README](../jabel-javac-plugin/README.md) |
-| `jabel-gradle-plugin` | Gradle plugin (`net.morphismmc.jabel`) automating `--add-opens`, `options.fork`, `--release 8`, IDE sync, and options | [Module README](../jabel-gradle-plugin/README.md) |
-| `jabel-maven-plugin` | Maven plugin & lifecycle extension automating `<fork>`, `<release>8</release>`, `-J--add-opens`, and `jabel-javac-plugin` | [Module README](../jabel-maven-plugin/README.md) |
+| root (`src/`) | Self-contained `javac` `Plugin` JAR | this doc + root `AGENTS.md` |
 | `example` | End-to-end sample compiled with JDK 25 → `v52`, statically audited, and executed on a real Java 8 HotSpot runtime | [Module README](../example/README.md) |
-| `build-logic` | Gradle composite build providing shared convention plugins and `AuditJava8BytecodeTask` | [Module README](../build-logic/README.md) |
 
 ## Building & Cross-JDK Verification Matrix
 
-Run all contract tests across **JDK 17**, **JDK 21**, and **JDK 25**, strict `v52` bytecode auditing, Gradle/Maven plugin tests, and real **HotSpot Java 8** runtime tests with:
+Run all contract tests across **JDK 17**, **JDK 21**, and **JDK 25**, strict `v52` bytecode auditing, and real **HotSpot Java 8** runtime tests with:
 
 ```shell
 ./gradlew clean check
@@ -59,8 +61,8 @@ Run all contract tests across **JDK 17**, **JDK 21**, and **JDK 25**, strict `v5
 Targeted verification tasks:
 
 ```shell
-./gradlew :jabel-javac-plugin:testJdkMatrix   # contract tests on JDK 17, 21, and 25
-./gradlew :jabel-javac-plugin:test            # contract tests on JDK 25
+./gradlew testJdkMatrix                       # contract tests on JDK 17, 21, and 25
+./gradlew test                                # contract tests on JDK 25
 ./gradlew :example:test                       # JUnit 4 suite executed on a Java 8 HotSpot toolchain
 ./gradlew :example:auditExampleBytecode       # static v52 bytecode audit of example output
 ```

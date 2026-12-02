@@ -99,9 +99,7 @@ jobs:
           set -euo pipefail
           mkdir -p release-assets
           cp \
-            "jabel-javac-plugin/build/libs/jabel-javac-plugin-${VERSION}.jar" \
-            "jabel-gradle-plugin/build/libs/jabel-gradle-plugin-${VERSION}.jar" \
-            "jabel-maven-plugin/build/libs/jabel-maven-plugin-${VERSION}.jar" \
+            "build/libs/jabel-${VERSION}.jar" \
             release-assets/
           (cd release-assets && sha256sum *.jar > SHA256SUMS.txt)
 
@@ -192,28 +190,18 @@ jobs:
             echo ""
             echo "| Publication | Coordinates |"
             echo "| :--- | :--- |"
-            echo "| \`jabel-javac-plugin\` | \`net.morphismmc:jabel-javac-plugin:${VERSION}\` |"
-            echo "| \`jabel-gradle-plugin\` | \`net.morphismmc:jabel-gradle-plugin:${VERSION}\` |"
-            echo "| Gradle Plugin Marker | \`net.morphismmc.jabel:net.morphismmc.jabel.gradle.plugin:${VERSION}\` |"
-            echo "| \`jabel-maven-plugin\` | \`net.morphismmc:jabel-maven-plugin:${VERSION}\` |"
-            echo ""
-            echo "### Gradle (\`build.gradle.kts\`)"
-            echo ""
-            echo '```kotlin'
-            echo "plugins {"
-            echo "    id(\"net.morphismmc.jabel\") version \"${VERSION}\""
-            echo "}"
-            echo '```'
+            echo "| \`jabel\` | \`net.morphismmc:jabel:${VERSION}\` |"
             echo ""
             echo "### Maven (\`pom.xml\`)"
             echo ""
             echo '```xml'
-            echo "<plugin>"
-            echo "    <groupId>net.morphismmc</groupId>"
-            echo "    <artifactId>jabel-maven-plugin</artifactId>"
-            echo "    <version>${VERSION}</version>"
-            echo "    <extensions>true</extensions>"
-            echo "</plugin>"
+            echo "<annotationProcessorPaths>"
+            echo "    <path>"
+            echo "        <groupId>net.morphismmc</groupId>"
+            echo "        <artifactId>jabel</artifactId>"
+            echo "        <version>${VERSION}</version>"
+            echo "    </path>"
+            echo "</annotationProcessorPaths>"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 

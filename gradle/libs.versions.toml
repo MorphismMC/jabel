@@ -3,11 +3,15 @@ asm = "9.11.1"
 junit5 = "5.11.4"
 junit4 = "4.13.2"
 shadow = "9.6.1"
-foojay = "1.0.0"
-maven = "3.10.2"
-mavenPluginAnnotations = "3.16.0"
-plexusXml = "4.2.0"
-javaxInject = "1"
+reflect = "1.6.4"
+spotless = "8.12.0"
+openjavaformat = "21.1.1"
+buildconfig = "6.1.2"
+errorprone-plugin = "5.2.0"
+errorprone = "2.52.0"
+nullaway = "0.14.4"
+jspecify = "1.0.1"
+jetbrains-annotations = "26.1.0"
 
 [libraries]
 asm = { module = "org.ow2.asm:asm", version.ref = "asm" }
@@ -16,11 +20,15 @@ junit-bom = { module = "org.junit:junit-bom", version.ref = "junit5" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
 junit4 = { module = "junit:junit", version.ref = "junit4" }
-maven-plugin-api = { module = "org.apache.maven:maven-plugin-api", version.ref = "maven" }
-maven-core = { module = "org.apache.maven:maven-core", version.ref = "maven" }
-maven-plugin-annotations = { module = "org.apache.maven.plugin-tools:maven-plugin-annotations", version.ref = "mavenPluginAnnotations" }
-plexus-xml = { module = "org.codehaus.plexus:plexus-xml", version.ref = "plexusXml" }
-javax-inject = { module = "javax.inject:javax.inject", version.ref = "javaxInject" }
+reflect = { module = "net.lenni0451:Reflect", version.ref = "reflect" }
+error-prone-core = { module = "com.google.errorprone:error_prone_core", version.ref = "errorprone" }
+nullaway = { module = "com.uber.nullaway:nullaway", version.ref = "nullaway" }
+jspecify = { module = "org.jspecify:jspecify", version.ref = "jspecify" }
+jetbrains-annotations = { module = "org.jetbrains:annotations", version.ref = "jetbrains-annotations" }
 
 [plugins]
 shadow = { id = "com.gradleup.shadow", version.ref = "shadow" }
+spotless = { id = "com.diffplug.spotless", version.ref = "spotless" }
+openjavaformat = { id = "dev.openjavaformat.java-format", version.ref = "openjavaformat" }
+buildconfig = { id = "com.github.gmazzo.buildconfig", version.ref = "buildconfig" }
+errorprone = { id = "net.ltgt.errorprone", version.ref = "errorprone-plugin" }
