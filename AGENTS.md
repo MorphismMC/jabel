@@ -222,8 +222,10 @@ hard requirements, not suggestions:
 
 ## Commit style
 
-Short imperative subject lines (see `git log`), e.g. "Support JDK 20 and JDK 21".
-No conventional-commit prefix requirement.
+We follow [Conventional Commits](https://www.conventionalcommits.org/) (e.g.,
+`feat:`, `fix:`, `feat!:`, `docs:`, `build:`, `ci:`, `refactor:`, `perf:`,
+`test:`, `chore:`). Commit types drive changelog generation via `git-cliff`
+(`cliff.toml`).
 
 ## CI / release notes
 
@@ -231,11 +233,25 @@ No conventional-commit prefix requirement.
   host — the Gradle daemon needs 21+ anyway (`gradle-open-java-format` 21.x
   floor) and cross-JDK coverage comes from toolchains: JDK 8/17/21/25 toolchain
   legs (incl. `testJdk17`/`testJdk21`) are provisioned by the foojay resolver.
-- `.github/workflows/release.yml` runs on `v*` tag pushes and `workflow_dispatch`
-  (with `dry_run` support): a `verify` -> (`publish-maven`, `github-release`)
-  pipeline under `environment: release` that runs `clean check assemble`,
-  publishes `net.morphismmc:jabel` to
+- `.github/dependabot.yml` schedules weekly grouped updates for `gradle`
+  (`chore(deps)`) and `github-actions` (`ci(deps)`).
+- `.github/workflows/prepare-release.yml` (`workflow_dispatch`) computes or accepts
+  a target release version, updates `jabel.version` in `gradle.properties`,
+  `CHANGELOG.md` via `git-cliff` (`cliff.toml`), and (for stable releases)
+  version references in `README.md` and `docs/configuration.md`, then opens or
+  updates a `release/vX.Y.Z` PR against `main`.
+- `.github/workflows/release.yml` runs on `v*` tag pushes and
+  `workflow_dispatch` (with `dry_run` support): a `verify` ->
+  (`publish-maven`, `github-release`) pipeline under `environment: release`
+  that runs `clean check assemble`, generates categorized release notes with
+  `git-cliff` (`cliff.toml`), publishes `net.morphismmc:jabel` to
   `https://repo.morphismmc.net/releases` (`ci-deploy` / `CI_DEPLOY_TOKEN`),
-  creates/updates the GitHub Release with JARs + `SHA256SUMS.txt`, and writes
-  `$GITHUB_STEP_SUMMARY` dashboards.
+  creates or updates the GitHub Release with JARs + `SHA256SUMS.txt` +
+  generated notes (falling back to `.github/release.yml` for GitHub UI notes),
+  writes `$GITHUB_STEP_SUMMARY` dashboards, and on stable releases opens a
+  post-release `bump-snapshot` PR advancing `gradle.properties` only to the
+  next `X.Y.(Z+1)-SNAPSHOT` (leaving docs at the latest stable release).
+- To update `CHANGELOG.md` before cutting a release locally, run
+  `git-cliff --unreleased --tag vX.Y.Z --prepend CHANGELOG.md` (or bound the
+  initial `v2.0.0` release from `ad06a0be7d6f3bb41fdba149df21b4963036fe6c..HEAD`).
 - `jitpack.yml` builds on `openjdk21` via `./gradlew publishToMavenLocal`.

@@ -1,0 +1,77 @@
+# git-cliff configuration for Jabel (net.morphismmc:jabel)
+# https://git-cliff.org/docs/configuration
+
+[changelog]
+header = """
+# Changelog
+
+All notable changes to Jabel (`net.morphismmc:jabel`) are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+Generated with [git-cliff](https://git-cliff.org/) using `cliff.toml`.
+
+"""
+body = """
+{%- if version -%}
+## [{{ version | trim_start_matches(pat="v") }}](https://github.com/morphismx/jabel/releases/tag/{{ version }}){% if timestamp %} ({{ timestamp | date(format="%Y-%m-%d") }}){% endif %}
+{%- else -%}
+## Unreleased
+{%- endif %}
+{%- if previous.version %}
+
+**Full Changelog**: [`{{ previous.version }}...{{ version | default(value="HEAD") }}`](https://github.com/morphismx/jabel/compare/{{ previous.version }}...{{ version | default(value="HEAD") }})
+{%- endif %}
+
+{% set breaking_commits = commits | filter(attribute="breaking", value=true) -%}
+{% if breaking_commits | length > 0 -%}
+### Breaking Changes
+
+{% for commit in breaking_commits -%}
+- {% if commit.scope %}**{{ commit.scope }}**: {% endif %}{{ commit.message | upper_first }} ([{{ commit.id | truncate(length=7, end="") }}](https://github.com/morphismx/jabel/commit/{{ commit.id }}))
+{% endfor %}
+
+{% endif -%}
+{% for group, commits in commits | group_by(attribute="group") -%}
+### {{ group | striptags | trim }}
+
+{% for commit in commits -%}
+- {% if commit.scope %}**{{ commit.scope }}**: {% endif %}{{ commit.message | upper_first }} ([{{ commit.id | truncate(length=7, end="") }}](https://github.com/morphismx/jabel/commit/{{ commit.id }}))
+{% endfor %}
+
+{% endfor -%}
+"""
+trim = true
+
+[git]
+conventional_commits = true
+filter_unconventional = false
+split_commits = false
+commit_preprocessors = [
+  { pattern = '\(#([0-9]+)\)', replace = "([#${1}](https://github.com/morphismx/jabel/pull/${1}))" },
+]
+commit_parsers = [
+  { message = "^chore\\(release\\):", skip = true },
+  { message = "^chore(?:\\([^)]+\\))?: release\\b", skip = true },
+  { message = "^Merge ", skip = true },
+  { message = "^feat", group = "<!-- 00 -->Features" },
+  { message = "^fix", group = "<!-- 01 -->Bug Fixes" },
+  { message = "^perf", group = "<!-- 02 -->Performance" },
+  { message = "^refactor", group = "<!-- 03 -->Refactoring" },
+  { message = "^docs", group = "<!-- 04 -->Documentation" },
+  { message = "^test", group = "<!-- 05 -->Testing" },
+  { message = "^(?:chore|ci)\\(deps\\)", group = "<!-- 06 -->Dependencies" },
+  { message = "^Bump ", group = "<!-- 06 -->Dependencies" },
+  { message = "^(?:build|ci)", group = "<!-- 07 -->Build & CI" },
+  { message = "^revert", group = "<!-- 08 -->Reverts" },
+  { message = "^(?:style|chore)", group = "<!-- 09 -->Miscellaneous" },
+  { message = ".*", group = "<!-- 10 -->Other Changes" },
+]
+filter_commits = false
+tag_pattern = "v[0-9].*"
+topo_order = false
+sort_commits = "newest"
+
+[bump]
+features_always_bump_minor = true
+breaking_always_bump_major = true

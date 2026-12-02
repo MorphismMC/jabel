@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Supported Language Features
+    url: https://github.com/morphismx/jabel/blob/main/docs/features.md
+    about: Check which Java 9–25 syntax features and lowering behaviors are currently supported.
+  - name: Configuration Reference
+    url: https://github.com/morphismx/jabel/blob/main/docs/configuration.md
+    about: Review Gradle, Maven, and raw javac setup instructions before filing a configuration issue.

@@ -1,0 +1,218 @@
+name: Prepare Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Target release version without leading v (e.g. 2.0.0). Leave empty to auto-bump via git-cliff (requires an existing v* tag)."
+        required: false
+        type: string
+      bump:
+        description: "Bump level when version is left empty"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: prepare-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare Release PR
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install git-cliff
+        uses: taiki-e/install-action@git-cliff
+
+      - name: Resolve target version & range
+        id: meta
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_BUMP: ${{ inputs.bump }}
+        run: |
+          set -euo pipefail
+          BOOTSTRAP_SHA="ad06a0be7d6f3bb41fdba149df21b4963036fe6c"
+          LATEST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || true)
+
+          if [ -n "$INPUT_VERSION" ]; then
+            VERSION="${INPUT_VERSION#v}"
+          else
+            if [ -z "$LATEST_TAG" ]; then
+              echo "::error::No existing v* tag found for auto-bump. Provide an explicit initial version (e.g. 2.0.0)."
+              exit 1
+            fi
+            if [ "$INPUT_BUMP" = "auto" ]; then
+              BUMPED=$(git-cliff --config cliff.toml --bumped-version)
+            else
+              BUMPED=$(git-cliff --config cliff.toml --bump "$INPUT_BUMP" --bumped-version)
+            fi
+            VERSION="${BUMPED#v}"
+          fi
+
+          if [ -z "$VERSION" ] || [[ "$VERSION" == *-SNAPSHOT ]] || ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::Invalid target release version: '$VERSION'"
+            exit 1
+          fi
+
+          TAG="v${VERSION}"
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            echo "::error::Tag ${TAG} already exists."
+            exit 1
+          fi
+
+          RANGE="${LATEST_TAG:-$BOOTSTRAP_SHA}..HEAD"
+
+          {
+            echo "version=$VERSION"
+            echo "tag=$TAG"
+            echo "range=$RANGE"
+            echo "branch=release/${TAG}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Update version references and CHANGELOG.md
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          RANGE: ${{ steps.meta.outputs.range }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, re
+
+          version = os.environ["VERSION"]
+
+          def update_file(path_str, replacements):
+              path = pathlib.Path(path_str)
+              text = path.read_text(encoding="utf-8")
+              for pattern, repl, expected_count in replacements:
+                  text, count = re.subn(pattern, repl, text)
+                  assert count == expected_count, (
+                      f"{path_str}: pattern {pattern!r} matched {count}, expected {expected_count}"
+                  )
+              path.write_bytes(text.replace("\r\n", "\n").encode("utf-8"))
+
+          update_file(
+              "gradle.properties",
+              [(r"(?m)^jabel\.version=.*$", f"jabel.version={version}", 1)],
+          )
+
+          if "-" not in version:
+              update_file(
+                  "README.md",
+                  [
+                      (r"(net\.morphismmc:jabel:)([^\x22'\s)]+)", rf"\g<1>{version}", 1),
+                      (
+                          r"(<artifactId>jabel</artifactId>\s*<version>)(?:[^<]+|<version>)(</version>)",
+                          rf"\g<1>{version}\g<2>",
+                          1,
+                      ),
+                  ],
+              )
+              update_file(
+                  "docs/configuration.md",
+                  [
+                      (r"(net\.morphismmc:jabel:)([^\x22'\s)]+)", rf"\g<1>{version}", 1),
+                      (
+                          r"(<artifactId>jabel</artifactId>\s*<version>)(?:[^<]+|<version>)(</version>)",
+                          rf"\g<1>{version}\g<2>",
+                          1,
+                      ),
+                      (
+                          r"(\bjabel-)(?:[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?|<version>)(\.jar\b)",
+                          rf"\g<1>{version}\g<2>",
+                          1,
+                      ),
+                  ],
+              )
+          PY
+
+          if grep -q '^## \[' CHANGELOG.md; then
+            git-cliff --config cliff.toml --tag "${TAG}" --prepend CHANGELOG.md "${RANGE}"
+          else
+            git-cliff --config cliff.toml --tag "${TAG}" --output CHANGELOG.md "${RANGE}"
+          fi
+
+          git-cliff --config cliff.toml --tag "${TAG}" --strip header "${RANGE}" > /tmp/release-preview.md
+
+          if git diff --quiet gradle.properties CHANGELOG.md README.md docs/configuration.md; then
+            echo "::error::No changes produced for ${TAG}."
+            exit 1
+          fi
+
+      - name: Commit, push branch & open/update Pull Request
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          RANGE: ${{ steps.meta.outputs.range }}
+          BRANCH: ${{ steps.meta.outputs.branch }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -B "$BRANCH"
+          git add gradle.properties CHANGELOG.md README.md docs/configuration.md
+          git commit -m "chore(release): prepare ${TAG}"
+          git push --force origin "HEAD:refs/heads/${BRANCH}"
+
+          {
+            echo "## Prepare Release ${TAG}"
+            echo ""
+            echo "- Updated \`jabel.version\` in \`gradle.properties\` to \`${VERSION}\`"
+            if [[ "$VERSION" != *-* ]]; then
+              echo "- Synced \`README.md\` and \`docs/configuration.md\` snippets to \`${VERSION}\`"
+            else
+              echo "- Kept \`README.md\` and \`docs/configuration.md\` unchanged (prerelease)"
+            fi
+            echo "- Updated \`CHANGELOG.md\` from \`${RANGE}\` using \`cliff.toml\`"
+            echo ""
+            echo "### Changelog Preview"
+            echo ""
+            cat /tmp/release-preview.md
+            echo ""
+            echo "### Next Steps After Merging"
+            echo ""
+            echo "\`\`\`shell"
+            echo "git checkout main && git pull"
+            echo "git tag -a ${TAG} -m \"Release ${TAG}\""
+            echo "git push origin ${TAG}"
+            echo "\`\`\`"
+            echo ""
+            echo "Or run the **Release** workflow via \`workflow_dispatch\` with \`version=${VERSION}\`."
+          } > /tmp/pr-body.md
+
+          EXISTING_PR=$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')
+          if [ -n "$EXISTING_PR" ]; then
+            gh pr edit "$EXISTING_PR" --title "chore(release): prepare ${TAG}" --body-file /tmp/pr-body.md
+            PR_URL=$(gh pr view "$EXISTING_PR" --json url --jq '.url')
+          else
+            PR_URL=$(gh pr create --base main --head "$BRANCH" --title "chore(release): prepare ${TAG}" --body-file /tmp/pr-body.md)
+          fi
+
+          {
+            echo "## Prepare Release PR Ready"
+            echo ""
+            echo "- **Pull Request**: ${PR_URL}"
+            echo "- **Version**: \`${VERSION}\`"
+            echo "- **Tag**: \`${TAG}\`"
+            echo ""
+            cat /tmp/release-preview.md
+          } >> "$GITHUB_STEP_SUMMARY"

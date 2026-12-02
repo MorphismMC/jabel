@@ -1,0 +1,28 @@
+name: Feature Request
+description: Propose support for a modern Java syntax feature, JEP, or plugin option.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary & Use Case
+      description: Describe the feature or improvement you would like and why it is useful.
+    validations:
+      required: true
+  - type: input
+    id: jep
+    attributes:
+      label: Java Version & JEP (if applicable)
+      placeholder: "e.g., Java 25 / JEP 513"
+  - type: textarea
+    id: example
+    attributes:
+      label: Syntax / Usage Example
+      description: Show how the syntax or option would look in practice.
+      render: java
+  - type: textarea
+    id: notes
+    attributes:
+      label: Lowering & --release 8 Notes
+      description: Any thoughts on how it should lower to Java 8 bytecode or interact with --release 8 API boundaries.

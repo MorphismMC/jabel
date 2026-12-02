@@ -5,7 +5,7 @@ Detailed build-tool configuration, manual compiler flags, and `-Xplugin:jabel` o
 ## Gradle
 
 Add the MorphismMC Maven repository and wire `jabel` onto the
-annotation-processor path in `build.gradle.kts` with a JDK 17, 21, or 25
+annotation-processor path in `build.gradle.kts` with a JDK 17+
 toolchain:
 
 ```kotlin
@@ -20,7 +20,7 @@ repositories {
 
 java {
     toolchain {
-        languageVersion = JavaLanguageVersion.of(21) // or 17 / 25
+        languageVersion = JavaLanguageVersion.of(21) // JDK 17+ (e.g. 17, 21, 25)
     }
     sourceCompatibility = JavaVersion.VERSION_21 // IDE source language level
 }

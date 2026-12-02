@@ -25,7 +25,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.version || github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -55,10 +55,9 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
-          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+          if [ -n "$INPUT_VERSION" ]; then
             VERSION="${INPUT_VERSION#v}"
             TAG="v${VERSION}"
             DRY_RUN="${INPUT_DRY_RUN:-false}"
@@ -86,6 +85,38 @@ jobs:
             echo "dry_run=$DRY_RUN"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Compute git-cliff range
+        id: cliff_meta
+        shell: bash
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-notes
+          BOOTSTRAP_SHA="ad06a0be7d6f3bb41fdba149df21b4963036fe6c"
+
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            TARGET_REF="$TAG"
+            PREV_TAG=$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)
+            TAG_ARG=""
+          else
+            TARGET_REF="HEAD"
+            PREV_TAG=$(git describe --tags --abbrev=0 2>/dev/null || true)
+            TAG_ARG="--tag ${TAG}"
+          fi
+
+          RANGE="${PREV_TAG:-$BOOTSTRAP_SHA}..${TARGET_REF}"
+          ARGS=$(printf '%s' "${TAG_ARG} --strip header ${RANGE}" | xargs)
+          echo "args=$ARGS" >> "$GITHUB_OUTPUT"
+
+      - name: Generate changelog notes with git-cliff
+        uses: orhun/git-cliff-action@v4
+        with:
+          config: cliff.toml
+          args: ${{ steps.cliff_meta.outputs.args }}
+        env:
+          OUTPUT: release-notes/changelog-body.md
+
       - name: Build & verify
         env:
           VERSION: ${{ steps.meta.outputs.version }}
@@ -103,11 +134,48 @@ jobs:
             release-assets/
           (cd release-assets && sha256sum *.jar > SHA256SUMS.txt)
 
+      - name: Compose release notes
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          {
+            if [ -s release-notes/changelog-body.md ]; then
+              cat release-notes/changelog-body.md
+              echo ""
+            fi
+            echo "### Artifacts & Quick Setup"
+            echo ""
+            echo "| Artifact | SHA-256 |"
+            echo "| :--- | :--- |"
+            while read -r sha file; do
+              echo "| \`$file\` | \`$sha\` |"
+            done < release-assets/SHA256SUMS.txt
+            echo ""
+            echo "\`\`\`kotlin"
+            echo "repositories {"
+            echo "    maven(\"https://repo.morphismmc.net/releases\")"
+            echo "}"
+            echo ""
+            echo "dependencies {"
+            echo "    annotationProcessor(\"net.morphismmc:jabel:${VERSION}\")"
+            echo "}"
+            echo "\`\`\`"
+          } > release-notes/RELEASE_NOTES.md
+
       - name: Upload staged release assets
         uses: actions/upload-artifact@v4
         with:
           name: release-assets
           path: release-assets/
+          retention-days: 7
+
+      - name: Upload staged release notes
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes/
           retention-days: 7
 
       - name: Write verification summary
@@ -134,13 +202,7 @@ jobs:
             echo "| Prerelease | \`$PRERELEASE\` |"
             echo "| Mode | \`$MODE\` |"
             echo ""
-            echo "### Release Artifacts (SHA-256)"
-            echo ""
-            echo "| Artifact | SHA-256 |"
-            echo "| :--- | :--- |"
-            while read -r sha file; do
-              echo "| \`$file\` | \`$sha\` |"
-            done < release-assets/SHA256SUMS.txt
+            cat release-notes/RELEASE_NOTES.md
           } >> "$GITHUB_STEP_SUMMARY"
 
   publish-maven:
@@ -222,6 +284,12 @@ jobs:
           name: release-assets
           path: release-assets
 
+      - name: Download staged release notes
+        uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes
+
       - name: Create or update GitHub Release
         shell: bash
         env:
@@ -233,16 +301,23 @@ jobs:
         run: |
           set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --clobber
-          else
-            ARGS=("$TAG" release-assets/* --title "Jabel $TAG" --generate-notes)
+            gh release upload "$TAG" release-assets/*.jar release-assets/SHA256SUMS.txt --clobber
+            EDIT_ARGS=("$TAG" --title "Jabel $TAG" --notes-file release-notes/RELEASE_NOTES.md)
             if [ "$PRERELEASE" = "true" ]; then
-              ARGS+=(--prerelease)
+              EDIT_ARGS+=(--prerelease)
+            else
+              EDIT_ARGS+=(--prerelease=false)
+            fi
+            gh release edit "${EDIT_ARGS[@]}"
+          else
+            CREATE_ARGS=("$TAG" release-assets/*.jar release-assets/SHA256SUMS.txt --title "Jabel $TAG" --notes-file release-notes/RELEASE_NOTES.md)
+            if [ "$PRERELEASE" = "true" ]; then
+              CREATE_ARGS+=(--prerelease)
             fi
             if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-              ARGS+=(--target "$GITHUB_SHA")
+              CREATE_ARGS+=(--target "$GITHUB_SHA")
             fi
-            gh release create "${ARGS[@]}"
+            gh release create "${CREATE_ARGS[@]}"
           fi
 
       - name: Write GitHub Release dashboard
@@ -267,4 +342,127 @@ jobs:
               echo "| \`$file\` | \`$sha\` |"
             done < release-assets/SHA256SUMS.txt
             echo "| \`SHA256SUMS.txt\` | Checksums manifest |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  bump-snapshot:
+    name: Bump Next Development Version
+    needs: [verify, publish-maven, github-release]
+    if: ${{ needs.verify.outputs.dry_run != 'true' && needs.verify.outputs.prerelease != 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Compute next snapshot & update gradle.properties
+        id: bump
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, re
+
+          release_version = os.environ["RELEASE_VERSION"].strip()
+          m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:[-+].*)?", release_version)
+          out_path = pathlib.Path(os.environ["GITHUB_OUTPUT"])
+
+          if not m:
+              with out_path.open("a", encoding="utf-8") as out:
+                  out.write("changed=false\n")
+                  out.write(f"reason=Non-numeric version '{release_version}'\n")
+              raise SystemExit(0)
+
+          target_tuple = (int(m.group(1)), int(m.group(2)), int(m.group(3)) + 1)
+          next_base = f"{target_tuple[0]}.{target_tuple[1]}.{target_tuple[2]}"
+          next_snapshot = f"{next_base}-SNAPSHOT"
+
+          props = pathlib.Path("gradle.properties")
+          text = props.read_text(encoding="utf-8")
+          cur_match = re.search(r"(?m)^jabel\.version=(.+)$", text)
+          assert cur_match is not None, "jabel.version not found in gradle.properties"
+          current_version = cur_match.group(1).strip()
+
+          cur_m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:[-+].*)?", current_version)
+          if cur_m:
+              cur_tuple = (int(cur_m.group(1)), int(cur_m.group(2)), int(cur_m.group(3)))
+              if cur_tuple >= target_tuple:
+                  with out_path.open("a", encoding="utf-8") as out:
+                      out.write("changed=false\n")
+                      out.write(f"current_version={current_version}\n")
+                      out.write(f"next_snapshot={next_snapshot}\n")
+                      out.write(f"reason=main is already at {current_version} (>= {next_base})\n")
+                  raise SystemExit(0)
+
+          updated, count = re.subn(r"(?m)^jabel\.version=.*$", f"jabel.version={next_snapshot}", text)
+          assert count == 1, f"Expected exactly 1 jabel.version entry, matched {count}"
+          props.write_bytes(updated.replace("\r\n", "\n").encode("utf-8"))
+
+          with out_path.open("a", encoding="utf-8") as out:
+              out.write("changed=true\n")
+              out.write(f"current_version={current_version}\n")
+              out.write(f"next_snapshot={next_snapshot}\n")
+              out.write(f"branch=chore/next-snapshot-{next_base}\n")
+          PY
+
+      - name: Open or update snapshot bump PR
+        if: ${{ steps.bump.outputs.changed == 'true' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+          NEXT_SNAPSHOT: ${{ steps.bump.outputs.next_snapshot }}
+          BRANCH: ${{ steps.bump.outputs.branch }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -B "$BRANCH"
+          git add gradle.properties
+          git commit -m "chore(release): start ${NEXT_SNAPSHOT} development"
+          git push --force origin "HEAD:refs/heads/${BRANCH}"
+
+          {
+            echo "## Next Development Version (${NEXT_SNAPSHOT})"
+            echo ""
+            echo "Release \`${RELEASE_TAG}\` succeeded (Maven & GitHub Release published)."
+            echo ""
+            echo "This PR advances \`jabel.version\` in \`gradle.properties\` to \`${NEXT_SNAPSHOT}\` for ongoing development on \`main\`."
+          } > /tmp/snapshot-pr-body.md
+
+          EXISTING_PR=$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')
+          if [ -n "$EXISTING_PR" ]; then
+            gh pr edit "$EXISTING_PR" --title "chore(release): start ${NEXT_SNAPSHOT} development" --body-file /tmp/snapshot-pr-body.md
+            PR_URL=$(gh pr view "$EXISTING_PR" --json url --jq '.url')
+          else
+            PR_URL=$(gh pr create --base main --head "$BRANCH" --title "chore(release): start ${NEXT_SNAPSHOT} development" --body-file /tmp/snapshot-pr-body.md)
+          fi
+
+          {
+            echo "## Next Development Version PR"
+            echo ""
+            echo "- **Pull Request**: ${PR_URL}"
+            echo "- **Next Version**: \`${NEXT_SNAPSHOT}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report skipped snapshot bump
+        if: ${{ steps.bump.outputs.changed != 'true' }}
+        shell: bash
+        env:
+          CURRENT_VERSION: ${{ steps.bump.outputs.current_version }}
+          NEXT_SNAPSHOT: ${{ steps.bump.outputs.next_snapshot }}
+          REASON: ${{ steps.bump.outputs.reason }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Next Development Version (Skipped)"
+            echo ""
+            echo "- **Current \`main\` version**: \`${CURRENT_VERSION:-unknown}\`"
+            echo "- **Target snapshot**: \`${NEXT_SNAPSHOT:-n/a}\`"
+            echo "- **Reason**: ${REASON:-Already up to date}"
           } >> "$GITHUB_STEP_SUMMARY"

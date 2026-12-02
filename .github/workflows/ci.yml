@@ -2,6 +2,13 @@ name: CI
 
 on: [push, pull_request]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -12,6 +19,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "25"
+          cache: gradle
       # Runs the full verification: unit + contract tests on JDK 17/21/25
       # toolchains (foojay-resolver auto-provisions them), strict v52 bytecode
       # audits, and real Java 8 runtime tests.

@@ -1,0 +1,79 @@
+name: Bug Report
+description: Report a compiler failure, bytecode verification error, or Java 8 runtime issue.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report an issue! Please include a minimal reproducer so we can investigate quickly.
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: What happened, and what did you expect to happen?
+    validations:
+      required: true
+  - type: dropdown
+    id: build-jdk
+    attributes:
+      label: Build JDK
+      description: Which JDK is running javac / Gradle / Maven?
+      options:
+        - JDK 17
+        - JDK 21
+        - JDK 25
+        - Other (specify below)
+    validations:
+      required: true
+  - type: input
+    id: runtime-jre
+    attributes:
+      label: Target Runtime JRE
+      description: Which Java 8 (or newer) JRE runs the compiled bytecode?
+      placeholder: "e.g., Temurin 8u432 / HotSpot 1.8.0_402"
+    validations:
+      required: true
+  - type: dropdown
+    id: build-tool
+    attributes:
+      label: Build Tool
+      options:
+        - Gradle
+        - Maven
+        - Raw javac
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: jabel-version
+    attributes:
+      label: Jabel Version
+      placeholder: "e.g., 2.0.0"
+    validations:
+      required: true
+  - type: textarea
+    id: reproducer
+    attributes:
+      label: Minimal Reproducible Example
+      description: Java source snippet (and build configuration if relevant) that triggers the issue.
+      render: java
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Compiler Error / Runtime Stacktrace / javap Output
+      description: Paste any compiler diagnostics, VerifyError / NoSuchMethodError, or `javap -v` output.
+      render: shell
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Pre-submission Checklist
+      options:
+        - label: I tested with the latest Jabel release.
+          required: true
+        - label: I verified that any standard library APIs used in the reproducer exist in Java 8.
+          required: true
