@@ -36,7 +36,9 @@ JAR). Plugin sources live directly in `src/` at the repository root.
 ## Build & test
 
 The project builds with Gradle and the Foojay toolchain resolver — required
-JDK toolchains (8, 17, 21, 25) are auto-provisioned.
+JDK toolchains (8, 17, 21, 25) are auto-provisioned. The **Gradle daemon itself
+must run on JDK 21+** (`gradle-open-java-format` 21.x floor); test/compiler
+toolchains are independent of the daemon JVM.
 
 ```shell
 ./gradlew clean check          # full verification: unit tests, JDK 17/21/25
@@ -225,8 +227,10 @@ No conventional-commit prefix requirement.
 
 ## CI / release notes
 
-- `.github/workflows/ci.yml` runs `./gradlew clean check` on a JDK 17/21/25
-  host matrix; JDK 8/17/21/25 toolchains are provisioned by the foojay resolver.
+- `.github/workflows/ci.yml` runs `./gradlew clean check` on a single JDK 25
+  host — the Gradle daemon needs 21+ anyway (`gradle-open-java-format` 21.x
+  floor) and cross-JDK coverage comes from toolchains: JDK 8/17/21/25 toolchain
+  legs (incl. `testJdk17`/`testJdk21`) are provisioned by the foojay resolver.
 - `.github/workflows/release.yml` runs on `v*` tag pushes and `workflow_dispatch`
   (with `dry_run` support): a `verify` -> (`publish-maven`, `github-release`)
   pipeline under `environment: release` that runs `clean check assemble`,
