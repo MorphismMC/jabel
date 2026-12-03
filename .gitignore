@@ -38,6 +38,12 @@ bin/
 ### Devin ###
 .devin/
 
+### Nix ###
+.gradle-home/
+.direnv/
+result
+result-*
+
 ### Mac OS ###
 .DS_Store
 
