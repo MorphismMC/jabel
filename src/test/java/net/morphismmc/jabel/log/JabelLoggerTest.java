@@ -8,7 +8,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 
 class JabelLoggerTest {
@@ -75,55 +74,6 @@ class JabelLoggerTest {
                         new RecordedMessage(LogLevel.DEBUG, "[jabel] [DEBUG] dbg"),
                         new RecordedMessage(LogLevel.TRACE, "[jabel] [TRACE] trc")),
                 recorded);
-    }
-
-    @Test
-    void noopLoggerIsSilent() {
-        JabelLogger noop = JabelLogger.noop();
-        assertSame(LogLevel.OFF, noop.level());
-        assertFalse(noop.isEnabled(LogLevel.ERROR));
-        AtomicBoolean invoked = new AtomicBoolean(false);
-        noop.log(LogLevel.ERROR, () -> {
-            invoked.set(true);
-            return "boom";
-        });
-        assertFalse(invoked.get());
-    }
-
-    @Test
-    void lazySuppliersAreNotEvaluatedWhenDisabled() {
-        List<RecordedMessage> recorded = new ArrayList<>();
-        JabelLogger logger = new JabelLogger(LogLevel.WARN, (lvl, msg) -> recorded.add(new RecordedMessage(lvl, msg)));
-
-        AtomicBoolean infoCalled = new AtomicBoolean(false);
-        AtomicBoolean debugCalled = new AtomicBoolean(false);
-        AtomicBoolean traceCalled = new AtomicBoolean(false);
-
-        logger.log(LogLevel.INFO, () -> {
-            infoCalled.set(true);
-            return "info";
-        });
-        logger.log(LogLevel.DEBUG, () -> {
-            debugCalled.set(true);
-            return "debug";
-        });
-        logger.log(LogLevel.TRACE, () -> {
-            traceCalled.set(true);
-            return "trace";
-        });
-
-        assertFalse(infoCalled.get());
-        assertFalse(debugCalled.get());
-        assertFalse(traceCalled.get());
-        assertTrue(recorded.isEmpty());
-
-        AtomicBoolean warnCalled = new AtomicBoolean(false);
-        logger.log(LogLevel.WARN, () -> {
-            warnCalled.set(true);
-            return "warn-msg";
-        });
-        assertTrue(warnCalled.get());
-        assertEquals(List.of(new RecordedMessage(LogLevel.WARN, "[jabel] warn-msg")), recorded);
     }
 
     @Test

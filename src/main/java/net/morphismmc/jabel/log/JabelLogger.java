@@ -4,13 +4,11 @@ import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.util.Arrays;
 import java.util.Objects;
-import java.util.function.Supplier;
 import org.jetbrains.annotations.Contract;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Zero-dependency, per-compilation logger supporting SLF4J-style {@code {}} placeholders,
- * lazy {@link Supplier} messages, and level-aware {@link Throwable} formatting.
+ * Logger supporting SLF4J-style {@code {}} placeholders, and level-aware {@link Throwable} formatting.
  */
 public final class JabelLogger {
 
@@ -58,12 +56,6 @@ public final class JabelLogger {
         }
         FormattedMessage formatted = format(pattern, args);
         emit(messageLevel, formatted.message(), formatted.throwable());
-    }
-
-    public void log(LogLevel messageLevel, Supplier<String> messageSupplier) {
-        if (isEnabled(messageLevel)) {
-            emit(messageLevel, Objects.requireNonNull(messageSupplier.get(), "messageSupplier.get()"), null);
-        }
     }
 
     public void error(String pattern, @Nullable Object... args) {

@@ -13,6 +13,7 @@ import javax.tools.JavaFileObject;
 import javax.tools.StandardLocation;
 import net.morphismmc.jabel.config.JabelConfig;
 import net.morphismmc.jabel.log.JabelLogger;
+import net.morphismmc.jabel.log.JavacLogSink;
 import net.morphismmc.jabel.lowering.LoweringContext;
 import net.morphismmc.jabel.lowering.LoweringPipeline;
 import org.jspecify.annotations.Nullable;
@@ -42,8 +43,8 @@ public final class JavacFrontend {
             Set<String> phantomSymbols,
             LoweringPipeline pipeline) {
         long startNanos = System.nanoTime();
-        JavacInternals javac = JavacInternals.of(task);
-        JabelLogger logger = new JabelLogger(config.logLevel(), javac.createLogSink());
+        JavacContext javac = JavacContext.of(task);
+        JabelLogger logger = new JabelLogger(config.logLevel(), new JavacLogSink(javac));
         String target = javac.targetName();
         // Unknown javac layout (null target) preserves the historical behavior of always installing.
         // Jabel must not attach to compilations for newer targets: its CLASS_OUTPUT interception
@@ -69,10 +70,6 @@ public final class JavacFrontend {
 
             JavacFeaturePatches.apply(javac, unlocked, phantomOnlyPackages, logger);
 
-            Set<String> openedModules = JavacInternals.openedModules();
-            if (!openedModules.isEmpty()) {
-                logger.debug("Opened compiler module(s) via Reflect fallback: {}", openedModules);
-            }
             if (!phantomOnlyPackages.isEmpty()) {
                 logger.debug(
                         "Detected {} phantom-only package(s): {}", phantomOnlyPackages.size(), phantomOnlyPackages);

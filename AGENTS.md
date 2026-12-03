@@ -29,7 +29,7 @@ JAR). Plugin sources live directly in `src/` at the repository root.
 | Path | Purpose |
 | :--- | :--- |
 | `src/main/java/net/morphismmc/jabel/` | The plugin: `JabelPlugin`, `config/` option model, `log/` internal logger, `javac/` frontend, `feature/` modules (with `feature/record/` and `feature/pattern/`), `lowering/` ASM engine |
-| `src/test/java/net/morphismmc/jabel/` | JUnit 5 contract tests (`InMemoryCompilerHarness`, `BytecodeAuditor`, `JabelContractTest`, `log/JabelLoggerTest`, `config/JabelConfigTest`, `javac/JavacInternalsTest`) |
+| `src/test/java/net/morphismmc/jabel/` | JUnit 5 contract tests (`InMemoryCompilerHarness`, `BytecodeAuditor`, `JabelContractTest`, `log/JabelLoggerTest`, `config/JabelConfigTest`, `javac/JavacAccessTest`, `javac/JavacContextTest`, `javac/JavacLogSinkTest`) |
 | `integration-tests/` | End-to-end suite compiled by JDK 25 (flagless through the shaded JAR) → `v52`, statically audited, and executed on a real Java 8 HotSpot runtime. |
 | `docs/` | `architecture.md` |
 
@@ -76,7 +76,7 @@ The shaded JAR is consumed by `integration-tests` via Shadow's built-in
 ## Hard rules
 
 - **Never import `com.sun.tools.javac.*`** in main sources — access internals
-  dynamically through `JavacInternals` only. Jabel mutates `private final`
+  dynamically through `JavacAccess` / `JavacContext` only. Jabel mutates `private final`
   fields and probes enum constants/fields that vary across JDK 17–25+ in a
   single JAR; compile-time linkage would fail verification (`NoSuchFieldError` /
   `IncompatibleClassChangeError`) across JDK versions.
@@ -101,8 +101,10 @@ The shaded JAR is consumed by `integration-tests` via Shadow's built-in
 | `config/JabelConfig` | Immutable option model + `parse` of `-Xplugin:jabel` args (with `-Djabel.log` fallback). |
 | `log/JabelLogger` | Zero-dependency per-compilation logger (`LogLevel`, `JabelLogger.Sink`, `{}` placeholders, lazy `Supplier`s). |
 | `javac/JavacFrontend` | Wiring: unlock features → compute phantom-only packages → wrap file manager → apply patches → register listener. |
-| `javac/JavacInternals` | Unified reflective bridge (`JavacInternals.of(task)`, `FeatureHandle`) to javac internals: progressive module access (`setAccessible` first, falling back once per named `Module` to shaded `Modules.openEntireModule`), `ClassValue`-cached `Context`/`Source.Feature` bindings scoped to the compiler `ClassLoader`, lazy `Context$Factory` hooks, and diagnostic/file-manager helpers. |
-| `javac/JavacFeaturePatches` | Per-compilation `CACHED_FLAGS` (`allowXxx`), `TransPatterns.target`, and `Symtab.noModule` implicit exports. |
+| `javac/JavacAccess` | `JavaBypass.TRUSTED_LOOKUP`-based reflective access primitives (`MethodHandle` field/method/constructor/enum helpers) without opening compiler modules. |
+| `javac/JavacContext` | Per-compilation `Context` wrapper (`JavacContext.of(task)`, `FeatureHandle`) with `ClassValue`-cached core/`Target`/`Source.Feature` bindings scoped to the compiler `ClassLoader`, file-manager replacement, and lazy `Context$Factory` singleton hooks. |
+| `javac/JavacLogSink` | `JabelLogger.Sink` backed by `javac`'s `Log` (`ClassValue`-cached bindings, routing `ERROR`/`WARN` to `JCDiagnostic` and `INFO`/`DEBUG`/`TRACE` to `WriterKind.NOTICE`). |
+| `javac/JavacFeaturePatches` | Per-compilation `CACHED_FLAGS` (`allowXxx`), `TransPatterns.target`, and `Symtab.noModule` implicit exports (with `ClassValue`-cached bindings). |
 | `javac/SourceFeatures` | `Source.Feature.minLevel` patching with ref-counted `SourceFeatures.Lease` isolated per compiler `ClassLoader` (`FeatureHandle` identity), `Preview$1` switch-map reset, `FEATURES_DISABLED_ON_JDK8`/`IMPLIED_FEATURES` maps. |
 | `javac/JabelFileManager` | Phantom-symbol injection (input) + `LoweringJavaFileObject` (output). |
 | `javac/PhantomStubGenerator` | Sanitized platform-class stubs cached per binary name across compilations. |
@@ -198,9 +200,9 @@ The shaded JAR is consumed by `integration-tests` via Shadow's built-in
   `-Xplugin` args), `@Contract(pure = true)`/`@CheckReturnValue`/`@Unmodifiable`
   on pure functions and immutable collections. Do not add `@NotNull` —
   `@NullMarked` already makes it the default.
-- All javac internals access goes through `JavacInternals` (`JavacInternals.of(task)` /
-  `FeatureHandle`) — the only class allowed to reference `java.lang.reflect`,
-  `net.lenni0451`, or `com.sun.tools.javac.*` symbols/tokens (never import
+- All `com.sun.tools.javac.*` reflective access lives inside `net.morphismmc.jabel.javac`
+  (`JavacAccess` is the sole class referencing `net.lenni0451`; `JavacContext`,
+  `JavacLogSink`, and `JavacFeaturePatches` build on `JavacAccess`, never importing
   `com.sun.tools.javac.*` directly).
 - Synthetic methods emitted into lowered bytecode use the `$jabel$` prefix
   (e.g. `$jabel$record$equals`, `$jabel$typeSwitch$0`, `$jabel$exact$*`,
@@ -218,18 +220,12 @@ The shaded JAR is consumed by `integration-tests` via Shadow's built-in
   `DEPRECATION_ON_IMPORT` is JDK9+); `SourceFeatures.FEATURES_DISABLED_ON_JDK8` maps them to
   `JDK9` instead of `JDK8`.
 - `Preview$1.$SwitchMap$…$Feature` exists only on JDKs where the preview
-  machinery needs it — `JavacInternals.FeatureHandle.previewSwitchCase()` returns
+  machinery needs it — `JavacContext.FeatureHandle.previewSwitchCase()` returns
   `0` there and `setPreviewSwitchCase` is a no-op; don't require it.
 - Record `equals`/`hashCode`/`toString` helpers must reproduce JDK
   `ObjectMethods` exactly (float `compare`, `char[]` via `append(Object)`,
   simple-name stripping incl. leading digits) — `JabelContractTest` pins this.
-- `JavacInternals` uses progressive module access: standard `setAccessible`
-  first (zero `Unsafe` when `--add-opens` is present), falling back once per
-  compiler `Module` to shaded `net.lenni0451.reflect.Modules.openEntireModule`
-  when flagless. Root `Test` JVMs (JDK 17/21/25), `:integration-tests` (Gradle
-  shaded consumer), and `.github/scripts/smoke-reflect.sh` (raw flagless `javac
-  --release 8 -processorpath <shadowJar>`) all exercise this path (still verify
-  `smoke-reflect.sh` locally when changing `shadowJar` or `JavacInternals`).
+- `JavacAccess` uses shaded `net.lenni0451.reflect.JavaBypass.TRUSTED_LOOKUP` directly instead of opening `jdk.compiler` packages, without opening any compiler module. Root `Test` JVMs (JDK 17/21/25), `:integration-tests` (Gradle shaded consumer), and `.github/scripts/smoke-reflect.sh` (raw flagless `javac --release 8 -processorpath <shadowJar>`) all exercise this path (still verify `smoke-reflect.sh` locally when changing `shadowJar` or `JavacAccess`).
   The shaded jar is a multi-release JAR (`Multi-Release: true` manifest +
   relocated `META-INF/versions/*`) — keep both when touching `shadowJar`.
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Smoke-tests Jabel's flagless javac path (shaded Reflect module-open fallback).
+# Smoke-tests Jabel's flagless javac path (shaded Reflect JavaBypass).
 set -euo pipefail
 
 PLUGIN_JAR="${1:-}"

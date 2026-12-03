@@ -8,7 +8,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
-import net.morphismmc.jabel.javac.JavacInternals.FeatureHandle;
+import net.morphismmc.jabel.javac.JavacContext.FeatureHandle;
 import net.morphismmc.jabel.log.JabelLogger;
 import net.morphismmc.jabel.log.LogLevel;
 import org.jetbrains.annotations.CheckReturnValue;
@@ -27,7 +27,7 @@ final class SourceFeatures {
     private static final Map<String, String> IMPLIED_FEATURES = Map.of("UNNAMED_VARIABLES", "UNDERSCORE_IDENTIFIER");
 
     /**
-     * Keyed weakly by {@link FeatureHandle} (strongly held by {@link JavacInternals} for the
+     * Keyed weakly by {@link FeatureHandle} (strongly held by {@link JavacContext} for the
      * lifetime of its compiler {@link ClassLoader}); {@link Entry} holds no back-reference so
      * isolated compiler classloaders remain eligible for GC.
      */

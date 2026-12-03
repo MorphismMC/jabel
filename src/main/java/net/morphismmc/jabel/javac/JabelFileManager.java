@@ -233,7 +233,7 @@ class JabelFileManager extends ForwardingJavaFileManager<JavaFileManager> {
         }
 
         @Override
-        public OutputStream openOutputStream() throws IOException {
+        public OutputStream openOutputStream() {
             return new ByteArrayOutputStream(4096) {
                 private final AtomicBoolean closed = new AtomicBoolean(false);
 

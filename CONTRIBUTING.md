@@ -39,7 +39,7 @@ Useful targeted commands:
   - `net.morphismmc.jabel.config` is a pure leaf package — **never** depend on ASM, `javac`, `lowering`, or `feature`.
   - `net.morphismmc.jabel.lowering` must stay pure ASM — **never** reference `com.sun.tools.javac.*`, `com.sun.source.*`, `javac`, or `feature`.
   - `net.morphismmc.jabel.feature` (including `feature.record` and `feature.pattern`) must **never** reference `com.sun.tools.javac.*`, `com.sun.source.*`, or `javac`.
-  - `net.morphismmc.jabel.javac` is the only package allowed to access `javac` internals, and **only reflectively** via `JavacInternals` (never import `com.sun.tools.javac.*`).
+  - `net.morphismmc.jabel.javac` is the only package allowed to access `javac` internals, and **only reflectively** via `JavacAccess` / `JavacContext` (never import `com.sun.tools.javac.*`).
 - **Synthetic Members**: Emitted bytecode helpers must use the `$jabel$` prefix.
 - **Adding Features**: See [docs/architecture.md](docs/architecture.md) and `AGENTS.md` for the full `LanguageFeature` checklist.
 
