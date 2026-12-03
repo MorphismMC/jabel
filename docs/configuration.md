@@ -27,7 +27,7 @@ java {
 }
 
 dependencies {
-    annotationProcessor("net.morphismmc:jabel:2.0.0")
+    annotationProcessor("net.morphismmc:jabel:3.0.0")
 }
 
 tasks.compileJava {
@@ -87,7 +87,7 @@ Add the MorphismMC Maven repository to your `pom.xml` and wire
             <path>
                 <groupId>net.morphismmc</groupId>
                 <artifactId>jabel</artifactId>
-                <version>2.0.0</version> <!-- x-release-please-version -->
+                <version>3.0.0</version> <!-- x-release-please-version -->
             </path>
         </annotationProcessorPaths>
     </configuration>
@@ -141,7 +141,7 @@ javac --release 8 \
   -J--add-opens=jdk.compiler/com.sun.tools.javac.main=ALL-UNNAMED \
   -J--add-opens=jdk.compiler/com.sun.tools.javac.processing=ALL-UNNAMED \
   -J--add-opens=jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED \
-  -processorpath jabel-2.0.0.jar \
+  -processorpath jabel-3.0.0.jar \
   "-Xplugin:jabel keep-sealed-metadata" \
   MyApp.java
 ```
