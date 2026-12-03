@@ -56,7 +56,7 @@ cp \
 {
   cat <<'EOF'
 <!-- jabel-artifacts-start -->
-### Artifacts & Quick Setup
+### Artifacts
 
 | Artifact | SHA-256 |
 | :--- | :--- |
@@ -64,36 +64,7 @@ EOF
   while read -r sha file; do
     echo "| \`${file}\` | \`${sha}\` |"
   done < release-assets/SHA256SUMS.txt
-  cat <<EOF
-
-\`\`\`kotlin
-repositories {
-    maven("https://repo.morphismmc.net/releases")
-}
-
-dependencies {
-    annotationProcessor("net.morphismmc:jabel:${version}")
-}
-\`\`\`
-
-\`\`\`xml
-<repositories>
-    <repository>
-        <id>morphismmc</id>
-        <url>https://repo.morphismmc.net/releases</url>
-    </repository>
-</repositories>
-
-<annotationProcessorPaths>
-    <path>
-        <groupId>net.morphismmc</groupId>
-        <artifactId>jabel</artifactId>
-        <version>${version}</version>
-    </path>
-</annotationProcessorPaths>
-\`\`\`
-<!-- jabel-artifacts-end -->
-EOF
+  echo "<!-- jabel-artifacts-end -->"
 } > release-notes/artifacts.md
 
 if [ "$dry_run" = "true" ]; then
