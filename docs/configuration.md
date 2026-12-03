@@ -69,6 +69,7 @@ runtime).
 Add the MorphismMC Maven repository to your `pom.xml` and wire
 `jabel` onto `annotationProcessorPaths` with `<release>8</release>`:
 
+<!-- x-release-please-start-version -->
 ```xml
 <repositories>
     <repository>
@@ -80,19 +81,19 @@ Add the MorphismMC Maven repository to your `pom.xml` and wire
 <plugin>
     <groupId>org.apache.maven.plugins</groupId>
     <artifactId>maven-compiler-plugin</artifactId>
-    <version>3.13.0</version>
     <configuration>
         <release>8</release>
         <annotationProcessorPaths>
             <path>
                 <groupId>net.morphismmc</groupId>
                 <artifactId>jabel</artifactId>
-                <version>2.0.0</version> <!-- x-release-please-version -->
+                <version>2.0.0</version>
             </path>
         </annotationProcessorPaths>
     </configuration>
 </plugin>
 ```
+<!-- x-release-please-end -->
 
 Jabel auto-starts from `-processorpath` and opens the required `jdk.compiler`
 packages at runtime, so neither `fork` nor `-J--add-opens` flags are required.
