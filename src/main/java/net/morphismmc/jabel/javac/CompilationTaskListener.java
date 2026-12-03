@@ -14,7 +14,6 @@ import javax.lang.model.element.TypeElement;
 import javax.lang.model.type.DeclaredType;
 import javax.lang.model.type.TypeMirror;
 import javax.lang.model.util.Elements;
-import javax.tools.JavaFileManager;
 import net.morphismmc.jabel.lowering.LoweringContext;
 import org.jspecify.annotations.Nullable;
 
@@ -23,29 +22,29 @@ import org.jspecify.annotations.Nullable;
  * <ul>
  *   <li>Runs {@link PhantomSymbolGuard} after {@code ANALYZE}</li>
  *   <li>Records class hierarchy &amp; sealed permitted subclass metadata into {@link LoweringContext}</li>
- *   <li>Releases {@link JavacInternals.FeatureUnlockLease} when {@code COMPILATION} finishes</li>
+ *   <li>Releases {@link SourceFeatures.Lease} when {@code COMPILATION} finishes</li>
  * </ul>
  */
-final class CompilationLifecycleListener implements TaskListener {
+final class CompilationTaskListener implements TaskListener {
 
     private final Trees trees;
     private final Elements elements;
     private final Set<String> phantomBinaryNames;
+    private final Set<String> phantomOnlyPackages;
     private final LoweringContext loweringContext;
-    private final JavaFileManager originalFileManager;
-    private final JavacInternals.FeatureUnlockLease featureLease;
+    private final SourceFeatures.Lease featureLease;
 
-    CompilationLifecycleListener(
+    CompilationTaskListener(
             JavacTask task,
             Set<String> phantomBinaryNames,
+            Set<String> phantomOnlyPackages,
             LoweringContext loweringContext,
-            JavaFileManager originalFileManager,
-            JavacInternals.FeatureUnlockLease featureLease) {
+            SourceFeatures.Lease featureLease) {
         this.trees = Trees.instance(task);
         this.elements = task.getElements();
         this.phantomBinaryNames = phantomBinaryNames;
+        this.phantomOnlyPackages = phantomOnlyPackages;
         this.loweringContext = loweringContext;
-        this.originalFileManager = originalFileManager;
         this.featureLease = featureLease;
     }
 
@@ -56,7 +55,7 @@ final class CompilationLifecycleListener implements TaskListener {
                 CompilationUnitTree cu = e.getCompilationUnit();
                 if (cu != null) {
                     if (!phantomBinaryNames.isEmpty()) {
-                        new PhantomSymbolGuard(trees, elements, cu, phantomBinaryNames, originalFileManager)
+                        new PhantomSymbolGuard(trees, elements, cu, phantomBinaryNames, phantomOnlyPackages)
                                 .scan(cu, null);
                     }
                     collectTypeMetadata(cu);
@@ -79,9 +78,6 @@ final class CompilationLifecycleListener implements TaskListener {
                     if (superMirror instanceof DeclaredType dt && dt.asElement() instanceof TypeElement superTe) {
                         String superInternal =
                                 elements.getBinaryName(superTe).toString().replace('.', '/');
-                        if ("java/lang/Record".equals(superInternal)) {
-                            superInternal = "java/lang/Object";
-                        }
                         loweringContext.recordKnownClass(internalName, superInternal);
                     }
                     if (collectSealed) {

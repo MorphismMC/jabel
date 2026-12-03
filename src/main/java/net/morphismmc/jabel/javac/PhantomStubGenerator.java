@@ -23,15 +23,17 @@ import org.objectweb.asm.Opcodes;
  */
 final class PhantomStubGenerator {
 
-    private final Map<String, byte[]> cache = new ConcurrentHashMap<>();
+    private static final Map<String, byte[]> CACHE = new ConcurrentHashMap<>();
 
-    public boolean existsInHostJdk(String binaryName) {
-        return cache.containsKey(binaryName)
+    private PhantomStubGenerator() {}
+
+    static boolean existsInHostJdk(String binaryName) {
+        return CACHE.containsKey(binaryName)
                 || Object.class.getResource("/" + binaryName.replace('.', '/') + ".class") != null;
     }
 
-    public byte[] getSanitizedStub(String binaryName) {
-        return cache.computeIfAbsent(binaryName, PhantomStubGenerator::generateStub);
+    static byte[] getSanitizedStub(String binaryName) {
+        return CACHE.computeIfAbsent(binaryName, PhantomStubGenerator::generateStub);
     }
 
     private static byte[] generateStub(String binaryName) {

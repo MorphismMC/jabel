@@ -47,7 +47,7 @@ if [ -z "${RELEASE_SHA:-}" ] && [ "$dry_run" != "true" ]; then
   fi
 fi
 
-./gradlew --no-daemon -Pjabel.version="$version" check assemble
+./gradlew -Pjabel.version="$version" check assemble
 bash .github/scripts/smoke-reflect.sh "build/libs/jabel-${version}.jar"
 
 rm -rf release-assets release-notes
@@ -97,7 +97,7 @@ code=$(curl -sS -o /dev/null -w '%{http_code}' -u "${MORPHISMMC_MAVEN_NAME}:${MO
 if [ "$code" = "200" ]; then
   echo "POM already exists at ${pom_url} — skipping MorphismMC Maven deploy."
 elif [ "$code" = "404" ]; then
-  ./gradlew --no-daemon -Pjabel.version="$version" publishAllPublicationsToMorphismMCRepository
+  ./gradlew -Pjabel.version="$version" publishAllPublicationsToMorphismMCRepository
   for i in 1 2 3 4 5 6; do
     code=$(curl -sS -o /dev/null -w '%{http_code}' -u "${MORPHISMMC_MAVEN_NAME}:${MORPHISMMC_MAVEN_TOKEN}" "$pom_url" || true)
     [ "$code" = "200" ] && break
@@ -125,7 +125,7 @@ elif [ "$central_code" = "404" ]; then
     echo "::error::Missing SIGNING_IN_MEMORY_KEY secret (required for Maven Central)" >&2
     exit 1
   fi
-  ./gradlew --no-daemon -Pjabel.version="$version" publishAndReleaseToMavenCentral
+  ./gradlew -Pjabel.version="$version" publishAndReleaseToMavenCentral
 else
   echo "::error::Unexpected HTTP ${central_code} probing ${central_pom_url}" >&2
   exit 1

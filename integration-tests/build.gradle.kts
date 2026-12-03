@@ -2,24 +2,20 @@ plugins {
     java
 }
 
-group = "net.morphismmc.jabel"
-version = "0.0.0"
-
 java {
     toolchain {
         languageVersion = JavaLanguageVersion.of(25)
     }
 }
 
+configurations.testAnnotationProcessor {
+    extendsFrom(configurations.annotationProcessor.get())
+}
+
 dependencies {
     annotationProcessor(projects.jabel) {
-        capabilities {
-            requireCapability("net.morphismmc:jabel-shaded-plugin")
-        }
-    }
-    testAnnotationProcessor(projects.jabel) {
-        capabilities {
-            requireCapability("net.morphismmc:jabel-shaded-plugin")
+        attributes {
+            attribute(Bundling.BUNDLING_ATTRIBUTE, objects.named(Bundling.SHADOWED))
         }
     }
 

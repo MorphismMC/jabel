@@ -18,7 +18,6 @@ Run the full verification suite before opening a pull request:
 This runs:
 - Spotless formatting checks (`open-java-format`)
 - Main compilation with Error Prone + NullAway
-- `ArchitectureBoundaryTest` (bytecode & constant-pool isolation audit)
 - Compiler contract tests across **JDK 17, JDK 21, and JDK 25** (`testJdkMatrix`)
 - End-to-end `:integration-tests` compilation on JDK 25 → strict `v52` bytecode audit → execution on a real **Java 8** HotSpot runtime
 
@@ -35,9 +34,11 @@ Useful targeted commands:
 
 - **Formatting**: Enforced via Spotless (`open-java-format`). Run `./gradlew spotlessApply` after source edits. Line endings are LF (`\n`) per `.gitattributes` and `.editorconfig`.
 - **Null-safety & Static Analysis**: Main sources target Java 17 and are `@NullMarked` via `package-info.java` with Error Prone and NullAway enabled. Use JSpecify `@Nullable` intentionally and JetBrains annotations (`@ApiStatus.Internal`, `@Contract`) following existing package conventions.
-- **Package DAG (`ArchitectureBoundaryTest`)**:
+- **Package DAG**:
+  - No subpackage may depend upward on the root package `net.morphismmc.jabel`.
+  - `net.morphismmc.jabel.config` is a pure leaf package — **never** depend on ASM, `javac`, `lowering`, or `feature`.
   - `net.morphismmc.jabel.lowering` must stay pure ASM — **never** reference `com.sun.tools.javac.*`, `com.sun.source.*`, `javac`, or `feature`.
-  - `net.morphismmc.jabel.feature` must **never** reference `com.sun.tools.javac.*`, `com.sun.source.*`, or `javac`.
+  - `net.morphismmc.jabel.feature` (including `feature.record` and `feature.pattern`) must **never** reference `com.sun.tools.javac.*`, `com.sun.source.*`, or `javac`.
   - `net.morphismmc.jabel.javac` is the only package allowed to access `javac` internals, and **only reflectively** via `JavacInternals` (never import `com.sun.tools.javac.*`).
 - **Synthetic Members**: Emitted bytecode helpers must use the `$jabel$` prefix.
 - **Adding Features**: See [docs/architecture.md](docs/architecture.md) and `AGENTS.md` for the full `LanguageFeature` checklist.

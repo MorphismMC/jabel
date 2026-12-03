@@ -1,4 +1,4 @@
-package net.morphismmc.jabel.test;
+package net.morphismmc.jabel;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;

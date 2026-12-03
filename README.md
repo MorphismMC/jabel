@@ -94,7 +94,7 @@ tasks.compileJava {
 ```
 <!-- x-release-please-end -->
 
-Jabel auto-starts from `-processorpath` and opens the required `jdk.compiler` packages at runtime, so neither `fork` nor `--add-opens` flags are required. For test sources in Gradle, apply the same settings to `compileTestJava` / `testAnnotationProcessor` (Maven's `annotationProcessorPaths` applies to both main and test compilation automatically).
+Jabel auto-starts from `-processorpath` and accesses `javac` internals via shaded `net.lenni0451:Reflect`, so neither `fork` nor `--add-opens` flags are required. For test sources in Gradle, apply the same settings to `compileTestJava` / `testAnnotationProcessor` (Maven's `annotationProcessorPaths` applies to both main and test compilation automatically).
 
 ### Raw `javac` & Plugin Options
 
@@ -108,29 +108,6 @@ Available `-Xplugin:jabel` options (pass via `options.compilerArgs.add("-Xplugin
 
 - `keep-sealed-metadata` (or `keep-sealed-metadata=true`): preserve `PermittedSubclasses` on sealed types instead of stripping it
 - `debug` (or `debug=true`): print the initialization summary
-
-<details>
-<summary>Explicit <code>--add-opens</code> flags (optional, avoids runtime fallback)</summary>
-
-Forking `javac` and passing these flags explicitly remains the preferred mechanism when strict module access is desired (prefix each flag with `-J` for Maven `<compilerArgs>` or raw `javac`):
-
-```kotlin
-tasks.compileJava {
-    options.release.set(8)
-    options.isFork = true
-    options.forkOptions.jvmArgs(
-        "--add-opens=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED",
-        "--add-opens=jdk.compiler/com.sun.tools.javac.code=ALL-UNNAMED",
-        "--add-opens=jdk.compiler/com.sun.tools.javac.comp=ALL-UNNAMED",
-        "--add-opens=jdk.compiler/com.sun.tools.javac.jvm=ALL-UNNAMED",
-        "--add-opens=jdk.compiler/com.sun.tools.javac.main=ALL-UNNAMED",
-        "--add-opens=jdk.compiler/com.sun.tools.javac.processing=ALL-UNNAMED",
-        "--add-opens=jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED",
-    )
-}
-```
-
-</details>
 
 ## Supported Syntax
 
@@ -179,5 +156,5 @@ Keep your IDE source language level on the toolchain JDK (via `sourceCompatibili
 ## Credits & License
 
 - **Upstream**: Independent fork of [bsideup/jabel](https://github.com/bsideup/jabel) — see [NOTICE](NOTICE).
-- **Powered by**: [OW2 ASM](https://asm.ow2.io/) for bytecode lowering and [Lenni0451/Reflect](https://github.com/Lenni0451/Reflect) for runtime module opening.
+- **Powered by**: [OW2 ASM](https://asm.ow2.io/) for bytecode lowering and [Lenni0451/Reflect](https://github.com/Lenni0451/Reflect) for flagless `javac` internal access.
 - **License**: [Apache License, Version 2.0](LICENSE).

@@ -1,7 +1,10 @@
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
+import javax.inject.Inject
 import net.ltgt.gradle.errorprone.errorprone
 
 plugins {
-    `java-library`
+    java
     alias(libs.plugins.shadow)
     alias(libs.plugins.spotless)
     alias(libs.plugins.openjavaformat)
@@ -13,54 +16,67 @@ group = providers.gradleProperty("jabel.group").get()
 description = "Jabel - use modern Java 9-25 syntax when targeting Java 8."
 
 // jabel.version declares the release target (managed by Release Please on release PRs).
-// The effective version is derived from git state so development builds never
-// need a post-release version-bump commit:
+// The effective version is derived from git state via a ValueSource so development builds
+// never need a post-release version-bump commit and routine commits never churn the
+// configuration-cache fingerprint:
 //   -Pjabel.version=X.Y.Z    -> X.Y.Z verbatim (the release pipeline pins it)
 //   HEAD tagged vX.Y.Z       -> X.Y.Z
 //   tag v{declared} absent   -> {declared}-SNAPSHOT (a release is still pending)
 //   latest tag vX.Y.Z-<pre>  -> X.Y.Z-SNAPSHOT (prerelease series still open)
 //   latest tag vX.Y.Z        -> X.Y.<Z+1>-SNAPSHOT
-// `git describe --abbrev=0` is deliberate: its output only changes when a new
-// tag lands, so routine commits don't churn the configuration-cache fingerprint.
-fun gitOutput(vararg args: String): String? = runCatching {
-    val exec = providers.exec {
-        commandLine("git", *args)
-        isIgnoreExitValue = true
+abstract class GitVersionValueSource : ValueSource<String, GitVersionValueSource.Params> {
+    interface Params : ValueSourceParameters {
+        val declaredVersion: Property<String>
+        val workingDir: DirectoryProperty
     }
-    if (exec.result.get().exitValue == 0) {
-        exec.standardOutput.asText.get().trim().ifEmpty { null }
-    } else {
-        null
+
+    @get:Inject
+    abstract val execOperations: ExecOperations
+
+    override fun obtain(): String {
+        val declared = parameters.declaredVersion.get()
+        val described = runGit("describe", "--tags", "--long", "--match", "v[0-9]*")
+            ?: return "$declared-SNAPSHOT"
+        val describeMatch = Regex("""^(.+)-(\d+)-g[0-9a-f]+$""").matchEntire(described)
+            ?: return "$declared-SNAPSHOT"
+        val latestTag = describeMatch.groupValues[1]
+        if (describeMatch.groupValues[2] == "0") {
+            return latestTag.removePrefix("v")
+        }
+        if (latestTag != "v$declared" && runGit("rev-parse", "-q", "--verify", "refs/tags/v$declared") == null) {
+            return "$declared-SNAPSHOT"
+        }
+        val tagMatch = Regex("""v(\d+)\.(\d+)\.(\d+)(?:-(.+))?""").matchEntire(latestTag)
+        val nextBase = when {
+            tagMatch == null -> declared
+            tagMatch.groupValues[4].isEmpty() ->
+                "${tagMatch.groupValues[1]}.${tagMatch.groupValues[2]}.${tagMatch.groupValues[3].toInt() + 1}"
+            else -> "${tagMatch.groupValues[1]}.${tagMatch.groupValues[2]}.${tagMatch.groupValues[3]}"
+        }
+        return "$nextBase-SNAPSHOT"
     }
-}.getOrNull()
+
+    private fun runGit(vararg args: String): String? = runCatching {
+        val stdout = ByteArrayOutputStream()
+        val result = execOperations.exec {
+            workingDir = parameters.workingDir.get().asFile
+            commandLine("git", *args)
+            standardOutput = stdout
+            errorOutput = OutputStream.nullOutputStream()
+            isIgnoreExitValue = true
+        }
+        if (result.exitValue == 0) stdout.toString(Charsets.UTF_8).trim().ifEmpty { null } else null
+    }.getOrNull()
+}
 
 val declaredVersion = providers.gradleProperty("jabel.version").get().removeSuffix("-SNAPSHOT")
 
 version = gradle.startParameter.projectProperties["jabel.version"]
     ?.trim()?.removePrefix("v")?.ifEmpty { null }
-    ?: gitOutput("describe", "--tags", "--exact-match", "--match", "v[0-9]*")?.removePrefix("v")
-    ?: (
-        if (gitOutput("rev-parse", "-q", "--verify", "refs/tags/v$declaredVersion") == null) {
-            declaredVersion
-        } else {
-            gitOutput("describe", "--tags", "--abbrev=0", "--match", "v[0-9]*")
-                ?.let { Regex("""v(\d+)\.(\d+)\.(\d+)(?:-(.+))?""").matchEntire(it) }
-                ?.let { match ->
-                    if (match.groupValues[4].isEmpty()) {
-                        "${match.groupValues[1]}.${match.groupValues[2]}.${match.groupValues[3].toInt() + 1}"
-                    } else {
-                        "${match.groupValues[1]}.${match.groupValues[2]}.${match.groupValues[3]}"
-                    }
-                }
-                ?: declaredVersion
-        } + "-SNAPSHOT"
-    )
-
-// The root project IS the artifact — pin names so the published coordinate
-// stays net.morphismmc:jabel.
-base {
-    archivesName.set("jabel")
-}
+    ?: providers.of(GitVersionValueSource::class.java) {
+        parameters.declaredVersion = declaredVersion
+        parameters.workingDir = layout.projectDirectory
+    }.get()
 
 java {
     withSourcesJar()
@@ -74,8 +90,11 @@ tasks.withType<AbstractArchiveTask>().configureEach {
 }
 
 tasks.withType<JavaCompile>().configureEach {
-    options.release.set(17)
+    options.release = 17
     options.encoding = "UTF-8"
+}
+
+tasks.compileJava {
     options.errorprone {
         option("NullAway:AnnotatedPackages", "net.morphismmc.jabel")
     }
@@ -83,7 +102,6 @@ tasks.withType<JavaCompile>().configureEach {
 
 dependencies {
     implementation(libs.asm)
-    implementation(libs.asm.commons)
     implementation(libs.reflect)
 
     compileOnly(libs.jspecify)
@@ -97,55 +115,27 @@ dependencies {
     testRuntimeOnly(libs.junit.platform.launcher)
 }
 
-// --add-opens flags passed to root test JVMs (kept in sync with JavacInternals.REQUIRED_ADD_OPENS).
-val jabelAddOpens = listOf(
-    "--add-opens=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED",
-    "--add-opens=jdk.compiler/com.sun.tools.javac.code=ALL-UNNAMED",
-    "--add-opens=jdk.compiler/com.sun.tools.javac.comp=ALL-UNNAMED",
-    "--add-opens=jdk.compiler/com.sun.tools.javac.jvm=ALL-UNNAMED",
-    "--add-opens=jdk.compiler/com.sun.tools.javac.main=ALL-UNNAMED",
-    "--add-opens=jdk.compiler/com.sun.tools.javac.processing=ALL-UNNAMED",
-    "--add-opens=jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED"
-)
-
 tasks.shadowJar {
-    archiveClassifier.set("")
+    archiveClassifier = ""
     duplicatesStrategy = DuplicatesStrategy.INCLUDE
     relocate("org.objectweb.asm", "net.morphismmc.jabel.shaded.asm")
     relocate("net.lenni0451", "net.morphismmc.jabel.shaded.lenni0451")
     mergeServiceFiles()
     // Reflect ships per-JDK implementations under META-INF/versions —
-    // without this attribute the runtime ignores them and opens become no-ops.
+    // without this attribute the runtime ignores them and trusted-lookup bypasses fail.
     manifest {
         attributes("Multi-Release" to "true")
     }
-    // Keeps Reflect's META-INF/versions impls transitively via Modules — if a
-    // future Reflect bump regresses flag-less opens, check minimization first.
+    // Restrict minimize() class scanning to main sources so shadowJar does not
+    // depend on compileTestJava or re-run when only unit tests change.
+    sourceSetsClassesDirs.setFrom(sourceSets.main.map { it.output.classesDirs })
+    // Keeps Reflect's META-INF/versions impls transitively — if a future
+    // Reflect bump regresses flag-less javac access, check minimization first.
     minimize()
 }
 
 tasks.jar {
-    archiveClassifier.set("unshaded")
-}
-
-tasks.assemble {
-    dependsOn(tasks.shadowJar)
-}
-
-val jabelShadedPlugin = configurations.create("jabelShadedPlugin") {
-    isCanBeConsumed = true
-    isCanBeResolved = false
-    attributes {
-        attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category.LIBRARY))
-        attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_RUNTIME))
-        attribute(Bundling.BUNDLING_ATTRIBUTE, objects.named(Bundling.SHADOWED))
-        attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements.JAR))
-        attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, 17)
-    }
-    outgoing {
-        capability("${project.group}:jabel-shaded-plugin:${project.version}")
-        artifact(tasks.shadowJar)
-    }
+    archiveClassifier = "unshaded"
 }
 
 val prepareEmptyProcDir = tasks.register("prepareEmptyProcDir") {
@@ -160,62 +150,50 @@ tasks.withType<Javadoc>().configureEach {
     (options as StandardJavadocDocletOptions).addBooleanOption("Xdoclint:none", true)
 }
 
-tasks.named<JavaCompile>("compileTestJava") {
+tasks.compileTestJava {
     // Prevent javac from falling back to compileClasspath when searching for Plugin services
     options.annotationProcessorPath = files(prepareEmptyProcDir)
     // NullAway covers main sources; test harness code stays unannotated.
-    options.errorprone.enabled.set(false)
+    options.errorprone.enabled = false
 }
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
-    jvmArgs(jabelAddOpens)
 }
 
-tasks.named<Test>("test") {
-    javaLauncher.set(javaToolchains.launcherFor {
-        languageVersion.set(JavaLanguageVersion.of(25))
-    })
+tasks.test {
+    javaLauncher = javaToolchains.launcherFor {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
 }
 
-val testJdk17 = tasks.register<Test>("testJdk17") {
-    description = "Runs compiler contract & bytecode auditor tests on JDK 17."
-    group = LifecycleBasePlugin.VERIFICATION_GROUP
-    val testSourceSet = sourceSets.test.get()
-    testClassesDirs = testSourceSet.output.classesDirs
-    classpath = testSourceSet.runtimeClasspath
-    javaLauncher.set(javaToolchains.launcherFor {
-        languageVersion.set(JavaLanguageVersion.of(17))
-    })
+val matrixTests = listOf(17, 21).map { jdk ->
+    tasks.register<Test>("testJdk$jdk") {
+        description = "Runs compiler contract & bytecode auditor tests on JDK $jdk."
+        group = LifecycleBasePlugin.VERIFICATION_GROUP
+        val testSourceSet = sourceSets.test.get()
+        testClassesDirs = testSourceSet.output.classesDirs
+        classpath = testSourceSet.runtimeClasspath
+        javaLauncher = javaToolchains.launcherFor {
+            languageVersion = JavaLanguageVersion.of(jdk)
+        }
+    }
 }
 
-val testJdk21 = tasks.register<Test>("testJdk21") {
-    description = "Runs compiler contract & bytecode auditor tests on JDK 21."
-    group = LifecycleBasePlugin.VERIFICATION_GROUP
-    val testSourceSet = sourceSets.test.get()
-    testClassesDirs = testSourceSet.output.classesDirs
-    classpath = testSourceSet.runtimeClasspath
-    javaLauncher.set(javaToolchains.launcherFor {
-        languageVersion.set(JavaLanguageVersion.of(21))
-    })
-}
-
-val testJdkMatrix = tasks.register("testJdkMatrix") {
+tasks.register("testJdkMatrix") {
     description = "Runs compiler contract tests across JDK 17, JDK 21, and JDK 25."
     group = LifecycleBasePlugin.VERIFICATION_GROUP
-    dependsOn(testJdk17, testJdk21, tasks.named("test"))
+    dependsOn(matrixTests, tasks.test)
 }
 
 tasks.check {
-    dependsOn(testJdk17, testJdk21)
+    dependsOn(matrixTests)
 }
 
-// Uses the base variant so the default java-library thin JAR & transitive
-// dependencies are not auto-published; Jabel ships a single self-contained
-// shaded JAR with zero runtime dependencies in its POM.
+// Uses the base variant so the default thin JAR & transitive dependencies are
+// not auto-published; Jabel ships a single self-contained shaded JAR with zero
+// runtime dependencies in its POM.
 mavenPublishing {
-    coordinates(group.toString(), "jabel", version.toString())
-
     // Publishes via Sonatype Central Portal (credentials via ORG_GRADLE_PROJECT_mavenCentralUsername/Password).
     // Use `publishToMavenCentral` to stage/validate, or `publishAndReleaseToMavenCentral` to auto-release.
     publishToMavenCentral()
@@ -233,26 +211,26 @@ mavenPublishing {
     }
 
     pom {
-        name.set("Jabel")
-        description.set(project.description)
-        url.set("https://github.com/morphismx/jabel")
+        name = "Jabel"
+        description = project.description
+        url = "https://github.com/morphismx/jabel"
         licenses {
             license {
-                name.set("Apache License, Version 2.0")
-                url.set("https://www.apache.org/licenses/LICENSE-2.0.txt")
-                distribution.set("repo")
+                name = "Apache License, Version 2.0"
+                url = "https://www.apache.org/licenses/LICENSE-2.0.txt"
+                distribution = "repo"
             }
         }
         scm {
-            url.set("https://github.com/morphismx/jabel/")
-            connection.set("scm:git:git://github.com/morphismx/jabel.git")
-            developerConnection.set("scm:git:ssh://git@github.com/morphismx/jabel.git")
+            url = "https://github.com/morphismx/jabel/"
+            connection = "scm:git:git://github.com/morphismx/jabel.git"
+            developerConnection = "scm:git:ssh://git@github.com/morphismx/jabel.git"
         }
         developers {
             developer {
-                id.set("morphismx")
-                name.set("MorphismX")
-                url.set("https://github.com/morphismx")
+                id = "morphismx"
+                name = "MorphismX"
+                url = "https://github.com/morphismx"
             }
         }
     }

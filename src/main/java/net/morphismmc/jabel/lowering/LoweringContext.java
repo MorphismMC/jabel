@@ -6,7 +6,8 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.Function;
-import net.morphismmc.jabel.JabelConfig;
+import net.morphismmc.jabel.config.JabelConfig;
+import org.jetbrains.annotations.Unmodifiable;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -14,19 +15,15 @@ import org.jspecify.annotations.Nullable;
  */
 public final class LoweringContext {
 
+    private static final String RECORD_INTERNAL = "java/lang/Record";
+    private static final String OBJECT_INTERNAL = "java/lang/Object";
+    private static final String UNKNOWN_SUPER = "";
+
     private final JabelConfig config;
     private final Consumer<String> warningReporter;
     private final @Nullable Function<String, @Nullable String> superclassResolver;
     private final Map<String, List<String>> sealedPermittedSubclasses = new ConcurrentHashMap<>();
     private final Map<String, String> knownSuperClasses = new ConcurrentHashMap<>();
-
-    public LoweringContext(JabelConfig config) {
-        this(config, null, null);
-    }
-
-    public LoweringContext(JabelConfig config, @Nullable Consumer<String> warningReporter) {
-        this(config, warningReporter, null);
-    }
 
     public LoweringContext(
             JabelConfig config,
@@ -47,30 +44,46 @@ public final class LoweringContext {
         }
     }
 
-    /**
-     * Optional fallback for resolving a class's direct superclass internal name when the class
-     * is not part of the current compilation round (classpath jars, previously compiled output,
-     * platform classes). Returns {@code null} when the class cannot be resolved.
-     */
-    public @Nullable Function<String, @Nullable String> superclassResolver() {
-        return superclassResolver;
-    }
-
-    public Map<String, List<String>> sealedPermittedSubclasses() {
-        return sealedPermittedSubclasses;
-    }
-
-    public Map<String, String> knownSuperClasses() {
-        return knownSuperClasses;
-    }
-
     public void recordKnownClass(String internalName, String superInternalName) {
-        knownSuperClasses.put(internalName, superInternalName);
+        knownSuperClasses.put(internalName, normalizeSuperName(superInternalName));
+    }
+
+    /**
+     * Resolves the direct superclass internal name of {@code internalName} from recorded user
+     * hierarchy or the configured fallback resolver, caching resolved entries for subsequent lookups.
+     */
+    public @Nullable String resolveSuperClass(String internalName) {
+        if (OBJECT_INTERNAL.equals(internalName)) {
+            return null;
+        }
+        String known = knownSuperClasses.get(internalName);
+        if (known != null) {
+            return UNKNOWN_SUPER.equals(known) ? null : known;
+        }
+        if (superclassResolver != null) {
+            String resolved = superclassResolver.apply(internalName);
+            if (resolved != null) {
+                String normalized = normalizeSuperName(resolved);
+                knownSuperClasses.put(internalName, normalized);
+                return normalized;
+            }
+            knownSuperClasses.putIfAbsent(internalName, UNKNOWN_SUPER);
+        }
+        return null;
     }
 
     public void recordSealedPermittedSubclasses(String ownerInternalName, List<String> permittedInternalNames) {
         if (!permittedInternalNames.isEmpty()) {
             sealedPermittedSubclasses.put(ownerInternalName, List.copyOf(permittedInternalNames));
         }
+    }
+
+    @Unmodifiable
+    public List<String> permittedSubclassesOf(String ownerInternalName) {
+        return sealedPermittedSubclasses.getOrDefault(ownerInternalName, List.of());
+    }
+
+    private static String normalizeSuperName(String superInternalName) {
+        return RECORD_INTERNAL.equals(superInternalName) ? OBJECT_INTERNAL : superInternalName;
     }
 }

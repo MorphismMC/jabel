@@ -1,29 +1,24 @@
 package net.morphismmc.jabel.javac;
 
 import com.sun.source.util.JavacTask;
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Field;
-import java.lang.reflect.InaccessibleObjectException;
-import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
+import java.lang.reflect.*;
+import java.util.*;
+import java.util.function.Consumer;
 import javax.tools.JavaFileManager;
 import net.lenni0451.reflect.Modules;
-import org.jetbrains.annotations.CheckReturnValue;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Encapsulates all reflective access to {@code com.sun.tools.javac.*} internals so the rest of Jabel
- * has zero compile-time coupling to internal javac packages.
+ * Unified reflective bridge to {@code com.sun.tools.javac.*} internals: progressive module access
+ * (standard {@link AccessibleObject#setAccessible} first, falling back once per named compiler
+ * {@link Module} to {@link Modules#openEntireModule}), {@link ClassValue}-cached {@code Context}
+ * and {@code Source.Feature} bindings per compiler {@link ClassLoader}, lazy {@code Context$Factory}
+ * hooks, and diagnostic/file-manager manipulation.
  */
 final class JavacInternals {
 
+    private static final String JAVAC_PREFIX = "com.sun.tools.javac.";
+    private static final String CONTEXT_CLASS = "com.sun.tools.javac.util.Context";
     private static final List<String> REQUIRED_ADD_OPENS = List.of(
             "--add-opens=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED",
             "--add-opens=jdk.compiler/com.sun.tools.javac.code=ALL-UNNAMED",
@@ -32,520 +27,462 @@ final class JavacInternals {
             "--add-opens=jdk.compiler/com.sun.tools.javac.main=ALL-UNNAMED",
             "--add-opens=jdk.compiler/com.sun.tools.javac.processing=ALL-UNNAMED",
             "--add-opens=jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED");
-
-    private static final Map<String, String> CACHED_ALLOW_FIELD_TO_FEATURE = Map.of(
-            "allowRecords", "RECORDS",
-            "allowSealed", "SEALED_CLASSES",
-            "allowSealedTypes", "SEALED_CLASSES",
-            "allowPatternSwitch", "PATTERN_SWITCH",
-            "allowUnconditionalPatternsInstanceOf", "UNCONDITIONAL_PATTERN_IN_INSTANCEOF",
-            "allowReifiableTypesInInstanceof", "REIFIABLE_TYPES_INSTANCEOF",
-            "allowLocalVariableTypeInference", "LOCAL_VARIABLE_TYPE_INFERENCE",
-            "allowYieldStatement", "SWITCH_EXPRESSION",
-            "allowPrivateMembersInPermitsClause", "PRIVATE_MEMBERS_IN_PERMITS_CLAUSE");
-
-    private static final Set<String> FEATURES_DISABLED_ON_JDK8 =
-            Set.of("DEPRECATION_ON_IMPORT", "UNDERSCORE_IDENTIFIER");
-
-    private static final String DISABLE_FIELD_ALLOW_DEPRECATION_ON_IMPORT = "allowDeprecationOnImport";
-
-    private static final Map<String, FeatureLeaseState> ACTIVE_FEATURES = new HashMap<>();
-
-    static {
-        if (!canAccessInternals()) {
-            try {
-                Modules.openEntireModule(Class.forName("com.sun.tools.javac.util.Context"));
-            } catch (Throwable t) {
-                throw missingOpensException(t);
-            }
+    private static final ClassValue<Bindings> BINDINGS = new ClassValue<>() {
+        @Override
+        protected Bindings computeValue(Class<?> contextClass) {
+            return new Bindings(contextClass);
         }
+    };
+
+    private final JavacTask task;
+    private final Object rawContext;
+    private final Bindings bindings;
+
+    private JavacInternals(JavacTask task, Object rawContext, Bindings bindings) {
+        this.task = task;
+        this.rawContext = rawContext;
+        this.bindings = bindings;
     }
 
-    private JavacInternals() {}
-
-    private static boolean canAccessInternals() {
+    static JavacInternals of(JavacTask task) {
         try {
-            Class.forName("com.sun.tools.javac.util.Context")
-                    .getDeclaredField("ht")
-                    .setAccessible(true);
-            return true;
-        } catch (InaccessibleObjectException e) {
-            return false;
-        } catch (ReflectiveOperationException e) {
-            // Unexpected javac layout: don't pre-judge — the real call reports it.
-            return true;
+            Method getContext = requireMethod(task.getClass(), "getContext");
+            Object rawContext =
+                    Objects.requireNonNull(invoke(getContext, task), "BasicJavacTask.getContext() returned null");
+            return new JavacInternals(task, rawContext, BINDINGS.get(findContextBaseClass(rawContext.getClass())));
+        } catch (NoSuchMethodException e) {
+            throw new IllegalStateException(
+                    "JavacTask exposes no getContext(): " + task.getClass().getName(), e);
         }
     }
 
-    @SuppressWarnings("unchecked")
-    private static Map<Object, @Nullable Object> ht(Object context) throws ReflectiveOperationException {
-        Field htField = context.getClass().getDeclaredField("ht");
-        htField.setAccessible(true);
-        return (Map<Object, @Nullable Object>) htField.get(context);
-    }
-
-    private interface InstanceFieldVisitor {
-        void accept(Object target, Field field) throws IllegalAccessException;
-    }
-
-    /** Walks non-static declared fields across {@code com.sun.tools.javac.*} classes of {@code target}'s hierarchy. */
-    private static void forEachJavacInstanceField(Object target, InstanceFieldVisitor visitor)
-            throws IllegalAccessException {
-        for (Class<?> cls = target.getClass(); cls != null && cls != Object.class; cls = cls.getSuperclass()) {
-            if (!cls.getName().startsWith("com.sun.tools.javac.")) {
-                continue;
-            }
-            for (Field field : cls.getDeclaredFields()) {
-                if (!Modifier.isStatic(field.getModifiers())) {
-                    visitor.accept(target, field);
-                }
-            }
-        }
-    }
-
-    /**
-     * Returns whether the current compilation targets Java 8 ({@code --release 8} /
-     * {@code -source 8 -target 8}). Jabel must not attach to compilations for newer targets:
-     * its {@code CLASS_OUTPUT} interception would clamp the classfile version to {@code v52}
-     * while leaving Java 9+ bootstrap methods intact.
-     */
-    @SuppressWarnings("JavaReflectionInvocation")
-    public static boolean isJava8Target(Object context) {
-        try {
-            Class<?> contextClass = Class.forName("com.sun.tools.javac.util.Context");
-            Class<?> targetClass = Class.forName("com.sun.tools.javac.jvm.Target");
-            Object target = targetClass.getMethod("instance", contextClass).invoke(null, context);
-            return target instanceof Enum<?> targetEnum && "JDK1_8".equals(targetEnum.name());
-        } catch (InaccessibleObjectException e) {
-            throw missingOpensException(e);
-        } catch (ReflectiveOperationException e) {
-            // Unknown javac layout — preserve the historical behavior of always installing.
-            return true;
-        }
-    }
-
-    public static Object getContext(JavacTask task) {
-        try {
-            Class<?> basicTaskClass = Class.forName("com.sun.tools.javac.api.BasicJavacTask");
-            Method getContext = basicTaskClass.getMethod("getContext");
-            getContext.setAccessible(true);
-            return getContext.invoke(task);
-        } catch (InaccessibleObjectException e) {
-            throw missingOpensException(e);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException("Failed to obtain javac Context from JavacTask: " + task.getClass(), e);
-        }
-    }
-
-    public static JavaFileManager getFileManager(Object context) {
-        try {
-            Method get = context.getClass().getMethod("get", Class.class);
-            get.setAccessible(true);
-            return (JavaFileManager) get.invoke(context, JavaFileManager.class);
-        } catch (InaccessibleObjectException e) {
-            throw missingOpensException(e);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException("Failed to retrieve JavaFileManager from javac Context", e);
-        }
-    }
-
-    public static void replaceFileManager(
-            Object context, JavacTask task, JavaFileManager originalFm, JavaFileManager replacement) {
-        try {
-            Class<?> contextClass = context.getClass();
-            Method keyMethod = contextClass.getDeclaredMethod("key", Class.class);
-            keyMethod.setAccessible(true);
-            Object key = keyMethod.invoke(context, JavaFileManager.class);
-
-            Map<Object, @Nullable Object> ht = ht(context);
-            ht.put(key, replacement);
-
-            // Patch already-instantiated javac singletons (ClassFinder, ClassWriter, JavaCompiler, etc.)
-            for (Object value : ht.values()) {
-                if (value != null && value.getClass().getName().startsWith("com.sun.tools.javac.")) {
-                    patchFileManagerFields(value, originalFm, replacement);
-                }
-            }
-            patchFileManagerFields(task, originalFm, replacement);
-        } catch (InaccessibleObjectException e) {
-            throw missingOpensException(e);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException("Failed to replace JavaFileManager in javac Context", e);
-        }
-    }
-
-    public static void syncCachedFeatureFlags(Object context, Set<String> unlockedFeatures) {
-        if (unlockedFeatures.isEmpty()) {
-            return;
-        }
-        try {
-            for (Object value : ht(context).values()) {
-                if (value == null || !value.getClass().getName().startsWith("com.sun.tools.javac.")) {
-                    continue;
-                }
-                forEachJavacInstanceField(value, (target, field) -> {
-                    if (field.getType() != boolean.class) {
-                        return;
-                    }
-                    String feature = CACHED_ALLOW_FIELD_TO_FEATURE.get(field.getName());
-                    boolean enable = true;
-                    if (feature == null && DISABLE_FIELD_ALLOW_DEPRECATION_ON_IMPORT.equals(field.getName())) {
-                        feature = "DEPRECATION_ON_IMPORT";
-                        enable = false;
-                    }
-                    if (feature != null && unlockedFeatures.contains(feature)) {
-                        field.setAccessible(true);
-                        field.setBoolean(target, enable);
-                    }
-                });
-            }
-        } catch (InaccessibleObjectException e) {
-            throw missingOpensException(e);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException("Failed to synchronize cached javac feature flags", e);
-        }
-    }
-
-    @SuppressWarnings("ReferenceEquality") // identity is the semantic: patch fields holding that exact FM instance
-    private static void patchFileManagerFields(Object target, JavaFileManager originalFm, JavaFileManager replacement)
-            throws IllegalAccessException {
-        forEachJavacInstanceField(target, (t, field) -> {
-            if (JavaFileManager.class.isAssignableFrom(field.getType())) {
-                field.setAccessible(true);
-                if (field.get(t) == originalFm && field.getType().isInstance(replacement)) {
-                    field.set(t, replacement);
+    @SuppressWarnings("ReferenceEquality") // identity check matches fields holding the exact original instance
+    private static void replaceFileManagerFields(Object target, JavaFileManager original, JavaFileManager replacement) {
+        forEachJavacField(target, f -> {
+            if (JavaFileManager.class.isAssignableFrom(f.getType())) {
+                Field af = open(f);
+                if (getField(af, target) == original && af.getType().isInstance(replacement)) {
+                    setField(af, target, replacement);
                 }
             }
         });
     }
 
-    @CheckReturnValue // dropping the lease leaks the patched minLevel JVM-wide
-    @SuppressWarnings({"EnumOrdinal", "EmptyCatch"
-    }) // ordinal() indexes javac's preview switchmap; lease restore is best-effort
-    public static FeatureUnlockLease unlockFeatures(Set<String> featureNames) {
-        if (featureNames.isEmpty()) {
-            return () -> {};
-        }
-        try {
-            Class<?> sourceClass = Class.forName("com.sun.tools.javac.code.Source");
-            Class<?> featureClass = Class.forName("com.sun.tools.javac.code.Source$Feature");
-
-            Object jdk8 = Enum.valueOf(sourceClass.asSubclass(Enum.class), "JDK8");
-            Object jdk9 = Enum.valueOf(sourceClass.asSubclass(Enum.class), "JDK9");
-            Field minLevelField = featureClass.getDeclaredField("minLevel");
-            minLevelField.setAccessible(true);
-
-            Object[] enumConstants = featureClass.getEnumConstants();
-            Map<String, Object> byName = new HashMap<>();
-            if (enumConstants != null) {
-                for (Object constant : enumConstants) {
-                    byName.put(((Enum<?>) constant).name(), constant);
-                }
-            }
-
-            int[] previewSwitchMap = loadPreviewSwitchMap();
-
-            Set<String> effectiveFeatures = new LinkedHashSet<>(featureNames);
-            if (effectiveFeatures.contains("UNNAMED_VARIABLES") && byName.containsKey("UNNAMED_VARIABLES")) {
-                effectiveFeatures.add("UNDERSCORE_IDENTIFIER");
-            }
-
-            Set<String> acquired = new LinkedHashSet<>();
-            synchronized (ACTIVE_FEATURES) {
-                for (String name : effectiveFeatures) {
-                    Object featureConst = byName.get(name);
-                    if (featureConst == null) {
-                        continue; // Feature introduced in a newer JDK than the running compiler
-                    }
-                    FeatureLeaseState state = ACTIVE_FEATURES.get(name);
-                    if (state == null) {
-                        Object originalMinLevel = minLevelField.get(featureConst);
-                        int ordinal = ((Enum<?>) featureConst).ordinal();
-                        int originalPreviewCase = (previewSwitchMap != null && ordinal < previewSwitchMap.length)
-                                ? previewSwitchMap[ordinal]
-                                : 0;
-                        state = new FeatureLeaseState(featureConst, originalMinLevel, ordinal, originalPreviewCase);
-                        ACTIVE_FEATURES.put(name, state);
-                        Object targetMinLevel = FEATURES_DISABLED_ON_JDK8.contains(name) ? jdk9 : jdk8;
-                        minLevelField.set(featureConst, targetMinLevel);
-                        if (previewSwitchMap != null && originalPreviewCase != 0) {
-                            previewSwitchMap[ordinal] = 0;
-                        }
-                    }
-                    state.refCount++;
-                    acquired.add(name);
-                }
-            }
-
-            return new FeatureUnlockLease() {
-                private boolean closed;
-
-                @Override
-                public void close() {
-                    synchronized (ACTIVE_FEATURES) {
-                        if (closed) {
-                            return;
-                        }
-                        closed = true;
-                        for (String name : acquired) {
-                            FeatureLeaseState state = ACTIVE_FEATURES.get(name);
-                            if (state != null) {
-                                state.refCount--;
-                                if (state.refCount <= 0) {
-                                    ACTIVE_FEATURES.remove(name);
-                                    try {
-                                        minLevelField.set(state.featureConstant, state.originalMinLevel);
-                                    } catch (IllegalAccessException ignored) {
-                                    }
-                                    if (previewSwitchMap != null
-                                            && state.originalPreviewCase != 0
-                                            && state.featureOrdinal < previewSwitchMap.length) {
-                                        previewSwitchMap[state.featureOrdinal] = state.originalPreviewCase;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            };
-        } catch (InaccessibleObjectException e) {
-            throw missingOpensException(e);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException("Failed to unlock Source.Feature levels", e);
-        }
-    }
-
-    private static int @Nullable [] loadPreviewSwitchMap() {
-        try {
-            Class<?> previewSwitchClass = Class.forName("com.sun.tools.javac.code.Preview$1");
-            Field mapField = previewSwitchClass.getDeclaredField("$SwitchMap$com$sun$tools$javac$code$Source$Feature");
-            mapField.setAccessible(true);
-            return (int[]) mapField.get(null);
-        } catch (InaccessibleObjectException e) {
-            throw missingOpensException(e);
-        } catch (ClassNotFoundException | NoSuchFieldException | IllegalAccessException e) {
-            return null;
-        }
-    }
-
-    /**
-     * Raises {@code TransPatterns.target} to {@code Target.DEFAULT} (&gt;= {@code JDK1_23}) for the
-     * current {@code Context} when {@code PRIMITIVE_PATTERNS} is unlocked so javac does not force
-     * primitive {@code switch} selectors to {@code java.lang.Object} / emit {@code NULLCHK}.
-     */
-    @SuppressWarnings("JavaReflectionInvocation")
-    public static void configureTransPatternsTarget(Object context, Set<String> unlockedFeatures) {
-        if (!unlockedFeatures.contains("PRIMITIVE_PATTERNS")) {
-            return;
-        }
-        try {
-            Class<?> targetClass = Class.forName("com.sun.tools.javac.jvm.Target");
-            Enum<?> jdk23 = null;
-            Object[] constants = targetClass.getEnumConstants();
-            if (constants != null) {
-                for (Object constant : constants) {
-                    if (constant instanceof Enum<?> enumConst && "JDK1_23".equals(enumConst.name())) {
-                        jdk23 = enumConst;
-                        break;
-                    }
-                }
-            }
-            if (jdk23 == null) {
-                return;
-            }
-
-            Enum<?> targetToUse = getTargetToUse(jdk23, targetClass);
-
-            Class<?> contextClass = Class.forName("com.sun.tools.javac.util.Context");
-            Class<?> transPatternsClass = Class.forName("com.sun.tools.javac.comp.TransPatterns");
-            Method instanceMethod = transPatternsClass.getMethod("instance", contextClass);
-            Object transPatterns = instanceMethod.invoke(null, context);
-            if (transPatterns != null) {
-                Field targetField = transPatternsClass.getDeclaredField("target");
-                targetField.setAccessible(true);
-                targetField.set(transPatterns, targetToUse);
-            }
-        } catch (InaccessibleObjectException e) {
-            throw missingOpensException(e);
-        } catch (ClassNotFoundException | NoSuchMethodException | NoSuchFieldException ignored) {
-            // Host JDK does not have this javac target/class layout.
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException("Failed to configure TransPatterns target", e);
-        }
-    }
-
-    @SuppressWarnings("EnumOrdinal") // Target enum ordinals are javac's version ordering
-    private static Enum<?> getTargetToUse(Enum<?> jdk23, Class<?> targetClass) throws IllegalAccessException {
-        Enum<?> targetToUse = jdk23;
-        try {
-            Field defaultField = targetClass.getDeclaredField("DEFAULT");
-            defaultField.setAccessible(true);
-            Object defaultVal = defaultField.get(null);
-            if (defaultVal instanceof Enum<?> defaultEnum
-                    && defaultEnum.getDeclaringClass() == jdk23.getDeclaringClass()
-                    && defaultEnum.ordinal() >= jdk23.ordinal()) {
-                targetToUse = defaultEnum;
-            }
-        } catch (NoSuchFieldException ignored) {
-            // Fall back to JDK1_23 when Target.DEFAULT is absent.
-        }
-        return targetToUse;
-    }
-
-    @SuppressWarnings("JavaReflectionInvocation")
-    public static void reportWarning(Object context, String message) {
-        if (message.isEmpty()) {
-            return;
-        }
-        try {
-            Class<?> contextClass = Class.forName("com.sun.tools.javac.util.Context");
-            Class<?> logClass = Class.forName("com.sun.tools.javac.util.Log");
-            Method instanceMethod = logClass.getMethod("instance", contextClass);
-            Object log = instanceMethod.invoke(null, context);
-            if (log == null) {
-                return;
-            }
-            Class<?> warningClass = Class.forName("com.sun.tools.javac.util.JCDiagnostic$Warning");
-            Constructor<?> ctor = warningClass.getConstructor(String.class, String.class, Object[].class);
-            Object warning = ctor.newInstance("compiler", "proc.messager", new Object[] {message});
-            Method warnMethod = logClass.getMethod("warning", warningClass);
-            warnMethod.invoke(log, warning);
-        } catch (InaccessibleObjectException e) {
-            throw missingOpensException(e);
-        } catch (ReflectiveOperationException ignored) {
-            // Best-effort warning emission across javac builds.
-        }
-    }
-
-    /**
-     * Populates {@code Symtab.noModule} (aliased as {@code java_base} under {@code --release 8})
-     * with {@code java.base} exports that exist in {@code --release 8}'s {@code ct.sym} so JEP 512
-     * compact source files' implicit {@code import module java.base} succeeds without enabling the
-     * full module system or loosening {@code --release 8} API boundaries.
-     */
-    @SuppressWarnings({"unchecked", "EmptyCatch", "ReferenceEquality", "JavaReflectionInvocation"})
-    // per-package completion/entry is best-effort; symbol identity is the semantic
-    public static void configureImplicitClassJavaBaseImports(Object context, Set<String> unlockedFeatures) {
-        if (!unlockedFeatures.contains("IMPLICIT_CLASSES")) {
-            return;
-        }
-        try {
-            Class<?> featureClass = Class.forName("com.sun.tools.javac.code.Source$Feature");
-            try {
-                var unused = Enum.valueOf(featureClass.asSubclass(Enum.class), "IMPLICIT_CLASSES");
-            } catch (IllegalArgumentException notSupportedOnHostJdk) {
-                return;
-            }
-
-            Class<?> contextClass = Class.forName("com.sun.tools.javac.util.Context");
-            Class<?> symtabClass = Class.forName("com.sun.tools.javac.code.Symtab");
-            Class<?> namesClass = Class.forName("com.sun.tools.javac.util.Names");
-            Class<?> nameClass = Class.forName("com.sun.tools.javac.util.Name");
-            Class<?> moduleSymbolClass = Class.forName("com.sun.tools.javac.code.Symbol$ModuleSymbol");
-            Class<?> packageSymbolClass = Class.forName("com.sun.tools.javac.code.Symbol$PackageSymbol");
-            Class<?> javacListClass = Class.forName("com.sun.tools.javac.util.List");
-            Class<?> exportsDirectiveClass = Class.forName("com.sun.tools.javac.code.Directive$ExportsDirective");
-
-            Object symtab = symtabClass.getMethod("instance", contextClass).invoke(null, context);
-            Object names = namesClass.getMethod("instance", contextClass).invoke(null, context);
-            if (symtab == null || names == null) {
-                return;
-            }
-
-            Field javaBaseField = symtabClass.getField("java_base");
-            Field noModuleField = symtabClass.getField("noModule");
-            Object javaBase = javaBaseField.get(symtab);
-            Object noModule = noModuleField.get(symtab);
-            if (javaBase == null || javaBase != noModule) {
-                return;
-            }
-
-            Field modulesField = symtabClass.getDeclaredField("modules");
-            modulesField.setAccessible(true);
-            Map<Object, Object> modules = (Map<Object, Object>) modulesField.get(symtab);
-            Field symNameField = moduleSymbolClass.getField("name");
-            Object noModuleName = symNameField.get(noModule);
-            if (modules != null && noModuleName != null) {
-                modules.putIfAbsent(noModuleName, noModule);
-            }
-
-            Field readModulesField = moduleSymbolClass.getField("readModules");
-            Set<Object> existingReads = (Set<Object>) readModulesField.get(noModule);
-            Set<Object> mutableReads = existingReads == null ? new HashSet<>() : new HashSet<>(existingReads);
-            mutableReads.add(noModule);
-            readModulesField.set(noModule, mutableReads);
-
-            Field requiresField = moduleSymbolClass.getField("requires");
-            if (requiresField.get(noModule) == null) {
-                Object nilList = javacListClass.getMethod("nil").invoke(null);
-                requiresField.set(noModule, nilList);
-            }
-
-            Method fromString = namesClass.getMethod("fromString", String.class);
-            Method enterPackage = symtabClass.getMethod("enterPackage", moduleSymbolClass, nameClass);
-            Method pkgComplete = packageSymbolClass.getMethod("complete");
-            Method pkgExists = packageSymbolClass.getMethod("exists");
-            Constructor<?> exportsCtor = exportsDirectiveClass.getConstructor(packageSymbolClass, javacListClass);
-
-            List<Object> directives = new ArrayList<>();
-            ModuleLayer.boot().findModule("java.base").ifPresent(mod -> {
-                for (String pkg : mod.getPackages()) {
-                    if (!mod.isExported(pkg) || "java.lang.constant".equals(pkg) || "java.lang.runtime".equals(pkg)) {
-                        continue;
-                    }
-                    try {
-                        Object pkgName = fromString.invoke(names, pkg);
-                        Object pkgSym = enterPackage.invoke(symtab, noModule, pkgName);
-                        try {
-                            pkgComplete.invoke(pkgSym);
-                        } catch (Throwable ignored) {
-                        }
-                        if (Boolean.TRUE.equals(pkgExists.invoke(pkgSym))) {
-                            directives.add(exportsCtor.newInstance(pkgSym, null));
-                        }
-                    } catch (ReflectiveOperationException ignored) {
-                    }
-                }
-            });
-
-            Object javacDirectives =
-                    javacListClass.getMethod("from", Iterable.class).invoke(null, directives);
-            Field exportsField = moduleSymbolClass.getField("exports");
-            exportsField.set(noModule, javacDirectives);
-        } catch (InaccessibleObjectException e) {
-            throw missingOpensException(e);
-        } catch (ClassNotFoundException | NoSuchMethodException | NoSuchFieldException ignored) {
-            // Host JDK does not expose expected module fields.
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException("Failed to configure implicit class java.base exports", e);
-        }
-    }
-
-    private static IllegalStateException missingOpensException(@Nullable Throwable cause) {
-        return new IllegalStateException(
-                "Jabel requires the following JVM flags on the javac process:\n  "
+    private static MissingOpensException missingOpensException(Throwable cause) {
+        return new MissingOpensException(
+                "Jabel cannot access jdk.compiler internals on this JVM. Add JVM arguments:\n  "
                         + String.join("\n  ", REQUIRED_ADD_OPENS),
                 cause);
     }
 
-    public interface FeatureUnlockLease extends AutoCloseable {
-        @Override
-        void close();
+    static <T extends AccessibleObject & Member> T open(T member) {
+        try {
+            member.setAccessible(true);
+            return member;
+        } catch (InaccessibleObjectException first) {
+            Class<?> owner = member.getDeclaringClass();
+            Module module = owner.getModule();
+            if (module.isNamed()) {
+                synchronized (module) {
+                    try {
+                        member.setAccessible(true);
+                        return member;
+                    } catch (InaccessibleObjectException stillClosed) {
+                        try {
+                            Modules.openEntireModule(owner);
+                        } catch (Throwable t) {
+                            first.addSuppressed(t);
+                            throw missingOpensException(first);
+                        }
+                    }
+                }
+            }
+            try {
+                member.setAccessible(true);
+                return member;
+            } catch (InaccessibleObjectException second) {
+                throw missingOpensException(second);
+            }
+        }
     }
 
-    private static final class FeatureLeaseState {
-        final Object featureConstant;
-        final Object originalMinLevel;
-        final int featureOrdinal;
-        final int originalPreviewCase;
-        int refCount;
+    static void forEachJavacField(Object target, Consumer<Field> consumer) {
+        for (Class<?> cls = target.getClass(); cls != null && cls != Object.class; cls = cls.getSuperclass()) {
+            if (cls.getName().startsWith(JAVAC_PREFIX)) {
+                for (Field f : cls.getDeclaredFields()) {
+                    if (!Modifier.isStatic(f.getModifiers())) {
+                        consumer.accept(f);
+                    }
+                }
+            }
+        }
+    }
 
-        FeatureLeaseState(
-                Object featureConstant, Object originalMinLevel, int featureOrdinal, int originalPreviewCase) {
-            this.featureConstant = featureConstant;
-            this.originalMinLevel = originalMinLevel;
-            this.featureOrdinal = featureOrdinal;
-            this.originalPreviewCase = originalPreviewCase;
+    private static Class<?> findContextBaseClass(Class<?> cls) {
+        for (Class<?> c = cls; c != null && c != Object.class; c = c.getSuperclass()) {
+            if (CONTEXT_CLASS.equals(c.getName())) {
+                return c;
+            }
+        }
+        return cls;
+    }
+
+    static Field requireField(Class<?> owner, String name) throws NoSuchFieldException {
+        Field f = findField(owner, name);
+        if (f == null) {
+            throw new NoSuchFieldException(owner.getName() + "." + name);
+        }
+        return open(f);
+    }
+
+    static @Nullable Field findField(Class<?> owner, String name) {
+        for (Class<?> cls = owner; cls != null && cls != Object.class; cls = cls.getSuperclass()) {
+            try {
+                return cls.getDeclaredField(name);
+            } catch (NoSuchFieldException ignored) {
+                // Continue walking superclass hierarchy
+            }
+        }
+        return null;
+    }
+
+    static Method requireMethod(Class<?> owner, String name, Class<?>... params) throws NoSuchMethodException {
+        for (Class<?> cls = owner; cls != null && cls != Object.class; cls = cls.getSuperclass()) {
+            try {
+                return open(cls.getDeclaredMethod(name, params));
+            } catch (NoSuchMethodException ignored) {
+                // Continue walking superclass hierarchy
+            }
+        }
+        throw new NoSuchMethodException(owner.getName() + "." + name);
+    }
+
+    static @Nullable Object getField(Field f, @Nullable Object target) {
+        try {
+            return f.get(target);
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    static void setField(Field f, @Nullable Object target, @Nullable Object value) {
+        try {
+            f.set(target, value);
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    static @Nullable Object invoke(Method m, @Nullable Object target, @Nullable Object... args) {
+        try {
+            return m.invoke(target, args);
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        } catch (InvocationTargetException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof RuntimeException re) {
+                throw re;
+            }
+            if (cause instanceof Error err) {
+                throw err;
+            }
+            throw new IllegalStateException(cause != null ? cause : e);
+        }
+    }
+
+    static Object newInstance(Constructor<?> ctor, @Nullable Object... args) {
+        try {
+            return ctor.newInstance(args);
+        } catch (ReflectiveOperationException e) {
+            Throwable cause = e instanceof InvocationTargetException ite ? ite.getCause() : null;
+            if (cause instanceof RuntimeException re) {
+                throw re;
+            }
+            if (cause instanceof Error err) {
+                throw err;
+            }
+            throw new IllegalStateException(cause != null ? cause : e);
+        }
+    }
+
+    private static Enum<?>[] enumValues(Class<?> enumClass) {
+        Object[] constants = enumClass.getEnumConstants();
+        if (constants == null) {
+            throw new IllegalStateException("Not an enum class: " + enumClass.getName());
+        }
+        Enum<?>[] res = new Enum<?>[constants.length];
+        for (int i = 0; i < constants.length; i++) {
+            res[i] = (Enum<?>) constants[i];
+        }
+        return res;
+    }
+
+    static Map<String, Enum<?>> enumMap(Class<?> enumClass) {
+        Map<String, Enum<?>> map = new HashMap<>();
+        for (Enum<?> e : enumValues(enumClass)) {
+            map.put(e.name(), e);
+        }
+        return map;
+    }
+
+    @Nullable
+    String targetName() {
+        try {
+            Class<?> targetCls = loadClass("com.sun.tools.javac.jvm.Target");
+            Method instance = open(targetCls.getMethod("instance", bindings.contextClass));
+            Object value = invoke(instance, null, rawContext);
+            return value instanceof Enum<?> e ? e.name() : (value != null ? value.toString() : null);
+        } catch (ReflectiveOperationException | LinkageError e) {
+            return null;
+        }
+    }
+
+    Class<?> contextClass() {
+        return bindings.contextClass;
+    }
+
+    Map<String, FeatureHandle> features() {
+        return bindings.features;
+    }
+
+    JavaFileManager fileManager() {
+        return (JavaFileManager) Objects.requireNonNull(
+                invoke(bindings.contextGet, rawContext, JavaFileManager.class),
+                "javac Context returned no JavaFileManager");
+    }
+
+    void replaceFileManager(JavaFileManager original, JavaFileManager replacement) {
+        Object key = Objects.requireNonNull(invoke(bindings.contextKey, rawContext, JavaFileManager.class));
+        bindings.ht(rawContext).put(key, replacement);
+        for (Object component : liveComponents()) {
+            replaceFileManagerFields(component, original, replacement);
+        }
+        if (task.getClass().getName().startsWith(JAVAC_PREFIX)) {
+            replaceFileManagerFields(task, original, replacement);
+        }
+    }
+
+    @SuppressWarnings("EmptyCatch")
+    // best-effort diagnostic emission across javac builds
+    void warn(String message) {
+        if (message.isEmpty()) {
+            return;
+        }
+        try {
+            Class<?> logCls = loadClass("com.sun.tools.javac.util.Log");
+            Object logObj = logInstance(logCls);
+            if (logObj == null) {
+                return;
+            }
+            Class<?> warnCls = loadClass("com.sun.tools.javac.util.JCDiagnostic$Warning");
+            Constructor<?> ctor = open(warnCls.getDeclaredConstructor(String.class, String.class, Object[].class));
+            Method logWarning = requireMethod(logCls, "warning", warnCls);
+            Object diag = newInstance(ctor, "compiler", "proc.messager", new Object[] {message});
+            invoke(logWarning, logObj, diag);
+        } catch (MissingOpensException e) {
+            throw e;
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException ignored) {
+        }
+    }
+
+    @SuppressWarnings("EmptyCatch")
+    // best-effort notice emission across javac builds
+    void note(String message) {
+        try {
+            Class<?> logCls = loadClass("com.sun.tools.javac.util.Log");
+            Object logObj = logInstance(logCls);
+            if (logObj == null) {
+                return;
+            }
+            Class<?> kindCls = loadClass("com.sun.tools.javac.util.Log$WriterKind");
+            Object notice = requireField(kindCls, "NOTICE").get(null);
+            Method printLines = requireMethod(logCls, "printRawLines", kindCls, Object[].class);
+            invoke(printLines, logObj, notice, new Object[] {message});
+        } catch (MissingOpensException e) {
+            throw e;
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException ignored) {
+        }
+    }
+
+    private @Nullable Object logInstance(Class<?> logCls) throws ReflectiveOperationException {
+        Method instance = open(logCls.getMethod("instance", bindings.contextClass));
+        return invoke(instance, null, rawContext);
+    }
+
+    List<Object> liveComponents() {
+        Map<Object, @Nullable Object> ht = bindings.ht(rawContext);
+        List<Object> list = new ArrayList<>(ht.size());
+        for (Object v : ht.values()) {
+            if (v != null
+                    && !bindings.factoryInterface.isInstance(v)
+                    && v.getClass().getName().startsWith(JAVAC_PREFIX)) {
+                list.add(v);
+            }
+        }
+        return list;
+    }
+
+    @SuppressWarnings("ReferenceEquality") // proxy == args[0] is standard Object.equals identity semantics
+    boolean hookSingleton(Class<?> cls, String keyField, Consumer<Object> patch) {
+        try {
+            Object key = Objects.requireNonNull(requireField(cls, keyField).get(null));
+            Constructor<?> ctor = open(cls.getDeclaredConstructor(bindings.contextClass));
+            Map<Object, @Nullable Object> ht = bindings.ht(rawContext);
+            Object existing = ht.get(key);
+            if (cls.isInstance(existing)) {
+                patch.accept(existing);
+                return true;
+            }
+            Object prev = bindings.factoryInterface.isInstance(existing) ? existing : null;
+            ClassLoader loader = bindings.loader();
+            if (loader == null) {
+                loader = JavacInternals.class.getClassLoader();
+            }
+            Object proxy =
+                    Proxy.newProxyInstance(loader, new Class<?>[] {bindings.factoryInterface}, (p, method, args) -> {
+                        String name = method.getName();
+                        if ("make".equals(name) && args != null && args.length == 1) {
+                            Object instance = prev != null
+                                    ? invoke(bindings.factoryMake, prev, args[0])
+                                    : newInstance(ctor, args[0]);
+                            if (instance != null) {
+                                patch.accept(instance);
+                            }
+                            return instance;
+                        }
+                        if ("equals".equals(name) && args != null && args.length == 1) {
+                            return p == args[0];
+                        }
+                        if ("hashCode".equals(name)) {
+                            return System.identityHashCode(p);
+                        }
+                        if ("toString".equals(name)) {
+                            return "JabelContextFactoryProxy";
+                        }
+                        throw new UnsupportedOperationException("Unexpected method: " + method);
+                    });
+            ht.put(key, proxy);
+            return true;
+        } catch (ReflectiveOperationException | LinkageError e) {
+            return false;
+        }
+    }
+
+    Class<?> loadClass(String name) throws ClassNotFoundException {
+        return Class.forName(name, true, bindings.loader());
+    }
+
+    /**
+     * Pre-bound handle to a single {@code Source.Feature} enum constant.
+     */
+    static final class FeatureHandle {
+
+        private final Enum<?> raw;
+        private final Field minLevelField;
+        private final Map<String, Enum<?>> sources;
+        private final int @Nullable [] previewSwitchMap;
+
+        private FeatureHandle(
+                Enum<?> raw, Field minLevelField, Map<String, Enum<?>> sources, int @Nullable [] previewSwitchMap) {
+            this.raw = raw;
+            this.minLevelField = minLevelField;
+            this.sources = sources;
+            this.previewSwitchMap = previewSwitchMap;
+        }
+
+        String minLevel() {
+            Object level = getField(minLevelField, raw);
+            return level instanceof Enum<?> s ? s.name() : String.valueOf(level);
+        }
+
+        void setMinLevel(String sourceName) {
+            Enum<?> source = sources.get(sourceName);
+            if (source == null) {
+                throw new IllegalStateException("No javac Source constant named " + sourceName);
+            }
+            setField(minLevelField, raw, source);
+        }
+
+        @SuppressWarnings("EnumOrdinal")
+        // ordinal() indexes javac's synthetic Preview$1 switchmap
+        int previewSwitchCase() {
+            int ordinal = raw.ordinal();
+            return previewSwitchMap != null && ordinal < previewSwitchMap.length ? previewSwitchMap[ordinal] : 0;
+        }
+
+        @SuppressWarnings("EnumOrdinal")
+        // ordinal() indexes javac's synthetic Preview$1 switchmap
+        void setPreviewSwitchCase(int value) {
+            int ordinal = raw.ordinal();
+            if (previewSwitchMap != null && ordinal < previewSwitchMap.length) {
+                previewSwitchMap[ordinal] = value;
+            }
+        }
+    }
+
+    private static final class Bindings {
+        final Class<?> contextClass;
+        final Class<?> factoryInterface;
+        final Method contextGet;
+        final Method contextKey;
+        final Field contextHt;
+        final Method factoryMake;
+        final Map<String, FeatureHandle> features;
+
+        Bindings(Class<?> contextClass) {
+            this.contextClass = contextClass;
+            ClassLoader loader = contextClass.getClassLoader();
+            try {
+                this.factoryInterface = Class.forName("com.sun.tools.javac.util.Context$Factory", true, loader);
+                this.contextGet = open(contextClass.getMethod("get", Class.class));
+                this.contextKey = requireMethod(contextClass, "key", Class.class);
+                this.contextHt = requireField(contextClass, "ht");
+                this.factoryMake = open(factoryInterface.getMethod("make", contextClass));
+                this.features = loadFeatures(loader);
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException("Failed to bind javac Context for " + contextClass.getName(), e);
+            }
+        }
+
+        private static Map<String, FeatureHandle> loadFeatures(@Nullable ClassLoader loader)
+                throws ReflectiveOperationException {
+            Class<?> sourceClass = Class.forName("com.sun.tools.javac.code.Source", true, loader);
+            Class<?> featureClass = Class.forName("com.sun.tools.javac.code.Source$Feature", true, loader);
+            Field minLevel = requireField(featureClass, "minLevel");
+            Map<String, Enum<?>> sources = Collections.unmodifiableMap(enumMap(sourceClass));
+            int[] switchMap = tryLoadPreviewSwitchMap(loader);
+            Map<String, FeatureHandle> handles = new HashMap<>();
+            for (Enum<?> f : enumValues(featureClass)) {
+                handles.put(f.name(), new FeatureHandle(f, minLevel, sources, switchMap));
+            }
+            return Collections.unmodifiableMap(handles);
+        }
+
+        private static int @Nullable [] tryLoadPreviewSwitchMap(@Nullable ClassLoader loader) {
+            try {
+                Class<?> cls = Class.forName("com.sun.tools.javac.code.Preview$1", true, loader);
+                Object raw = requireField(cls, "$SwitchMap$com$sun$tools$javac$code$Source$Feature")
+                        .get(null);
+                return raw instanceof int[] arr ? arr : null;
+            } catch (ReflectiveOperationException | LinkageError e) {
+                return null;
+            }
+        }
+
+        @Nullable
+        ClassLoader loader() {
+            return contextClass.getClassLoader();
+        }
+
+        @SuppressWarnings("unchecked")
+        Map<Object, @Nullable Object> ht(Object rawContext) {
+            return (Map<Object, @Nullable Object>) Objects.requireNonNull(getField(contextHt, rawContext));
+        }
+    }
+
+    static final class MissingOpensException extends IllegalStateException {
+        MissingOpensException(String message, Throwable cause) {
+            super(message, cause);
         }
     }
 }

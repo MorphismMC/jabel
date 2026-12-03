@@ -24,8 +24,8 @@ import javax.tools.JavaFileManager;
 import javax.tools.JavaFileObject;
 import javax.tools.StandardJavaFileManager;
 import javax.tools.StandardLocation;
-import net.morphismmc.jabel.lowering.BytecodeLoweringPipeline;
 import net.morphismmc.jabel.lowering.LoweringContext;
+import net.morphismmc.jabel.lowering.LoweringPipeline;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -33,27 +33,24 @@ import org.jspecify.annotations.Nullable;
  * <ul>
  *   <li><b>Input</b>: injects sanitized Phantom Symbol class files into platform / {@code java.base} locations
  *       under {@code --release 8}</li>
- *   <li><b>Output</b>: intercepts {@code CLASS_OUTPUT} class writes and runs {@link BytecodeLoweringPipeline}
+ *   <li><b>Output</b>: intercepts {@code CLASS_OUTPUT} class writes and runs {@link LoweringPipeline}
  *       in-memory before bytes are persisted to disk or output storage</li>
  * </ul>
  */
-class InterceptingFileManager extends ForwardingJavaFileManager<JavaFileManager> {
+class JabelFileManager extends ForwardingJavaFileManager<JavaFileManager> {
 
     private final Map<String, Set<String>> phantomsByPackage;
     private final Set<String> phantomBinaryNames;
-    private final PhantomStubGenerator stubGenerator;
-    private final BytecodeLoweringPipeline pipeline;
+    private final LoweringPipeline pipeline;
     private final LoweringContext loweringContext;
 
-    protected InterceptingFileManager(
+    protected JabelFileManager(
             JavaFileManager fileManager,
             Set<String> phantomBinaryNames,
-            PhantomStubGenerator stubGenerator,
-            BytecodeLoweringPipeline pipeline,
+            LoweringPipeline pipeline,
             LoweringContext loweringContext) {
         super(fileManager);
         this.phantomBinaryNames = Set.copyOf(phantomBinaryNames);
-        this.stubGenerator = stubGenerator;
         this.pipeline = pipeline;
         this.loweringContext = loweringContext;
         this.phantomsByPackage = indexByPackage(phantomBinaryNames);
@@ -62,13 +59,12 @@ class InterceptingFileManager extends ForwardingJavaFileManager<JavaFileManager>
     public static JavaFileManager wrap(
             JavaFileManager delegate,
             Set<String> phantomBinaryNames,
-            BytecodeLoweringPipeline pipeline,
+            LoweringPipeline pipeline,
             LoweringContext loweringContext) {
-        PhantomStubGenerator stubs = new PhantomStubGenerator();
         if (delegate instanceof StandardJavaFileManager std) {
-            return new StandardInterceptingFileManager(std, phantomBinaryNames, stubs, pipeline, loweringContext);
+            return new StandardJabelFileManager(std, phantomBinaryNames, pipeline, loweringContext);
         }
-        return new InterceptingFileManager(delegate, phantomBinaryNames, stubs, pipeline, loweringContext);
+        return new JabelFileManager(delegate, phantomBinaryNames, pipeline, loweringContext);
     }
 
     private static Map<String, Set<String>> indexByPackage(Set<String> binaryNames) {
@@ -115,8 +111,8 @@ class InterceptingFileManager extends ForwardingJavaFileManager<JavaFileManager>
             }
         }
         for (String phantom : matchingPhantoms) {
-            if (!existingBinaryNames.contains(phantom) && stubGenerator.existsInHostJdk(phantom)) {
-                result.add(new PhantomClassFileObject(phantom, stubGenerator.getSanitizedStub(phantom)));
+            if (!existingBinaryNames.contains(phantom) && PhantomStubGenerator.existsInHostJdk(phantom)) {
+                result.add(new PhantomClassFileObject(phantom, PhantomStubGenerator.getSanitizedStub(phantom)));
             }
         }
         return result;
@@ -148,8 +144,8 @@ class InterceptingFileManager extends ForwardingJavaFileManager<JavaFileManager>
                 && kind == JavaFileObject.Kind.CLASS
                 && isSystemJavaBaseLocation(location)
                 && phantomBinaryNames.contains(className)
-                && stubGenerator.existsInHostJdk(className)) {
-            return new PhantomClassFileObject(className, stubGenerator.getSanitizedStub(className));
+                && PhantomStubGenerator.existsInHostJdk(className)) {
+            return new PhantomClassFileObject(className, PhantomStubGenerator.getSanitizedStub(className));
         }
         return existing;
     }
@@ -209,10 +205,10 @@ class InterceptingFileManager extends ForwardingJavaFileManager<JavaFileManager>
     }
 
     private static final class LoweringJavaFileObject extends ForwardingJavaFileObject<JavaFileObject> {
-        private final BytecodeLoweringPipeline pipeline;
+        private final LoweringPipeline pipeline;
         private final LoweringContext context;
 
-        LoweringJavaFileObject(JavaFileObject delegate, BytecodeLoweringPipeline pipeline, LoweringContext context) {
+        LoweringJavaFileObject(JavaFileObject delegate, LoweringPipeline pipeline, LoweringContext context) {
             super(delegate);
             this.pipeline = pipeline;
             this.context = context;
@@ -242,18 +238,16 @@ class InterceptingFileManager extends ForwardingJavaFileManager<JavaFileManager>
      * Preserves {@link StandardJavaFileManager} contract when the underlying file manager implements it
      * (required by Gradle incremental compilation and many javac integrations).
      */
-    private static final class StandardInterceptingFileManager extends InterceptingFileManager
-            implements StandardJavaFileManager {
+    private static final class StandardJabelFileManager extends JabelFileManager implements StandardJavaFileManager {
 
         private final StandardJavaFileManager std;
 
-        StandardInterceptingFileManager(
+        StandardJabelFileManager(
                 StandardJavaFileManager fileManager,
                 Set<String> phantomBinaryNames,
-                PhantomStubGenerator stubGenerator,
-                BytecodeLoweringPipeline pipeline,
+                LoweringPipeline pipeline,
                 LoweringContext loweringContext) {
-            super(fileManager, phantomBinaryNames, stubGenerator, pipeline, loweringContext);
+            super(fileManager, phantomBinaryNames, pipeline, loweringContext);
             this.std = fileManager;
         }
 

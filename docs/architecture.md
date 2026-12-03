@@ -5,53 +5,33 @@ Jabel v2 replaces ByteBuddy instrumentation and AST-level desugaring with a deco
 ## Two-Stage Pipeline
 
 1. **Thin `javac` frontend (`net.morphismmc.jabel.javac`)**
-   - Centralizes all reflective access to `com.sun.tools.javac.*` in `JavacInternals` (no compile-time imports of `com.sun.tools.javac.*`, no ByteBuddy or runtime agents).
-   - Unlocks `Source.Feature` levels cleanly via reference-counted `FeatureUnlockLease` scopes per compilation lifecycle and syncs cached `allowXxx` flags.
+   - Centralizes all `com.sun.tools.javac.*` reflective access in `JavacInternals` using progressive module opening (standard `setAccessible` first, falling back once per named compiler `Module` to shaded `Reflect` `Modules.openEntireModule`), `ClassValue`-cached core `Context` and `Source.Feature` bindings scoped to the compiler `ClassLoader`, lazy `Context$Factory` hooks, and diagnostic/file-manager helpers. **Never import `com.sun.tools.javac.*` directly** in main sources so a single JAR stays portable across JDK 17–25+.
+   - `JavacFeaturePatches` applies per-compilation `allowXxx` cached flag updates, raises `TransPatterns.target` when needed for primitive pattern switches, and exports `java.base` packages (excluding phantom-only packages) to `noModule` for compact source files.
+   - Unlocks `Source.Feature` levels cleanly via reference-counted `SourceFeatures.Lease` scopes per compilation lifecycle.
    - Preserves `--release 8` (`ct.sym`) standard library API boundaries so Java 9+ library calls (such as `List.of()`, `String.isBlank()`, or `ByteBuffer.flip()` return-type mismatches) are still rejected at compile time.
-   - Wraps the `JavaFileManager` in both directions via `InterceptingFileManager`:
-     - On the input side, injects sanitized **Phantom Symbol** stubs (`java.lang.Record`, `ObjectMethods`, `SwitchBootstraps`, `MatchException`, `ExactConversionsSupport`, etc.) so `javac` can type-check and emit modern bytecode under `--release 8`.
-     - `PhantomSymbolGuard` (a `TreePathScanner`) blocks direct user references to those phantom symbols.
-     - `CompilationLifecycleListener` records class hierarchy metadata per `ANALYZE` event and releases the `FeatureUnlockLease` when compilation finishes.
-     - On the output side, intercepts emitted `.class` files in-memory and runs the ASM lowering pipeline before writing bytes out.
+   - Wraps the `JavaFileManager` in both directions via `JabelFileManager`:
+     - On the input side, injects sanitized **Phantom Symbol** stubs (`java.lang.Record`, `ObjectMethods`, `SwitchBootstraps`, `MatchException`, `ExactConversionsSupport`, etc.) via `PhantomStubGenerator`'s shared cache so `javac` can type-check and emit modern bytecode under `--release 8`.
+     - `PhantomSymbolGuard` (a `TreePathScanner`) blocks direct user references and phantom-only wildcard imports.
+     - `CompilationTaskListener` records class hierarchy / sealed metadata per `ANALYZE` event and releases the `SourceFeatures.Lease` when compilation finishes.
+     - On the output side, intercepts emitted `.class` files in-memory and runs `LoweringPipeline` before writing bytes out.
 
 2. **Pure ASM bytecode lowering backend (`net.morphismmc.jabel.lowering` & `net.morphismmc.jabel.feature`)**
-   - Strictly isolated from `com.sun.tools.javac.*`, `com.sun.source.*`, and the `javac` frontend package (enforced at the bytecode level by `ArchitectureBoundaryTest`).
    - Uses Shadow-relocated ASM (`net.morphismmc.jabel.shaded.asm`) with zero external runtime dependencies.
-   - `ClassMetadata` pre-scans each class, `BytecodeLoweringPipeline` chains active `LanguageFeature` visitors in `BuiltInFeatures.ALL` registration order and clamps the classfile version (default `v52` / Java 8), and `SafeClassWriter` resolves common superclasses from recorded user hierarchy before falling back to `Class.forName`.
-   - `LoweringContext` carries `JabelConfig`, sealed permitted-subclass metadata, and the known-class hierarchy.
+   - `ClassMetadata` performs a fast `SKIP_CODE` pre-scan collecting generic classfile facts (class header, attributes, constant-pool class/type references, and method headers). `LoweringPipeline` reuses the single `ClassReader`, checks `BytecodeLowerer.needsLowering`, clamps the classfile version to `v52` (Java 8), and runs stack-map frame recomputation (`HierarchyAwareClassWriter` with `COMPUTE_FRAMES`) only when an active lowerer requests it via `requiresFrameComputation()`.
+   - `LoweringContext` carries `JabelConfig` (from `net.morphismmc.jabel.config`), caches resolved superclasses (including misses), normalizes `java/lang/Record` → `java/lang/Object`, and stores sealed permitted-subclass metadata.
    - Any synthetic helper methods emitted into lowered bytecode use the `$jabel$` prefix (e.g. `$jabel$record$*`, `$jabel$typeSwitch$*`, `$jabel$exact$*`).
-
-## Package Dependency DAG
-
-Three packages inside `jabel` form an acyclic DAG enforced by `ArchitectureBoundaryTest`:
-
-```text
-net.morphismmc.jabel            JabelPlugin, JabelConfig
-        │
-        ▼
-net.morphismmc.jabel.javac      Thin javac frontend (reflective)
-        │
-        ▼
-net.morphismmc.jabel.feature    Built-in language feature modules
-        │
-        ▼
-net.morphismmc.jabel.lowering   Pure ASM lowering engine
-```
 
 ## Built-In Feature Modules
 
-Each module implements `LanguageFeature` in `src/main/java/net/morphismmc/jabel/feature` and is registered in `BuiltInFeatures.ALL` in `ClassVisitor` chain order (first = outermost; `SwitchPatternFeature` must precede `PrimitivePatternFeature`):
+Each module implements `LanguageFeature` (and `BytecodeLowerer` when it transforms bytecode; multi-file lowering subsystems live in `net.morphismmc.jabel.feature.record` with `RecordHelperEmitter` and `net.morphismmc.jabel.feature.pattern` with `SwitchBootstrapEmitter`, `PrimitiveSwitchSupport`, and `ExactConversionEmitter`, sharing `lowering/AsmSupport`) under `src/main/java/net/morphismmc/jabel/feature` and is registered in `BuiltInFeatures.ALL` (order-independent):
 
 | Module | Introduced in | Kind | Lowering behavior |
 | :--- | :--- | :--- | :--- |
-| `ModernSyntaxFeature` | Java 9–16 | Frontend-only | Unlocks `var`, switch expressions, text blocks, `instanceof` pattern matching, diamond anonymous classes, effectively final try-with-resources, `@SafeVarargs` on private methods, `DEPRECATION_ON_IMPORT` suppression, and local enums / static inner members. |
+| `FrontendSyntaxFeature` | Java 9–25 | Frontend-only | Unlocks `var`, switch expressions, text blocks, `instanceof` pattern matching, diamond anonymous classes, effectively final try-with-resources, `@SafeVarargs` on private methods, `DEPRECATION_ON_IMPORT` suppression, unnamed variables/patterns `_` (JEP 456), and flexible constructor bodies (JEP 513). |
 | `PrivateInterfaceMethodFeature` | Java 9 | Bytecode-lowered | Rewrites private interface methods to `public synthetic` interface methods and updates call sites and method handles. |
 | `RecordFeature` | Java 16 | Bytecode-lowered | No `@Desugar` annotation required. Replaces `java.lang.Record` superclass with `java.lang.Object`, strips the `Record` attribute, and expands `ObjectMethods.bootstrap` `invokedynamic` calls into `$jabel$record$*` helpers with exact JDK `equals`/`hashCode`/`toString` semantics. |
-| `SealedFeature` | Java 17 | Bytecode-lowered | Strips the `PermittedSubclasses` attribute by default for strict Java 8 classfiles, or completes and retains it when `keep-sealed-metadata` is enabled. |
-| `SwitchPatternFeature` | Java 21 | Bytecode-lowered | Lowers `SwitchBootstraps.typeSwitch` and `enumSwitch` `invokedynamic` sites into synthetic `$jabel$*` static helper methods (supporting record patterns, guards, and enum/`String`/primitive selectors), and lowers `MatchException` to `IllegalStateException`. |
-| `PrimitivePatternFeature` | Java 25 | Bytecode-lowered | Unlocks primitive types in `instanceof` and `switch` patterns (JEP 507) across `boolean`, `long`, `float`, `double`, and narrowing `int`, and lowers `ExactConversionsSupport` calls into self-contained Java 8 arithmetic helpers (`$jabel$exact$*`). |
-| `UnnamedVariableFeature` | Java 22 | Frontend-only | Unlocks unnamed variables and patterns `_` (JEP 456). |
-| `FlexibleConstructorFeature` | Java 25 | Frontend-only | Unlocks statements before `super(...)` / `this(...)` in constructors (JEP 513). |
+| `SealedTypeFeature` | Java 17 | Bytecode-lowered | Strips the `PermittedSubclasses` attribute by default for strict Java 8 classfiles, or completes and retains it when `keep-sealed-metadata` is enabled. |
+| `PatternMatchingFeature` | Java 21–25 | Bytecode-lowered | Lowers `SwitchBootstraps.typeSwitch` / `enumSwitch` `invokedynamic` sites, primitive patterns (`ExactConversionsSupport`, JEP 507) across `boolean`, `long`, `float`, `double`, and narrowing `int` into `$jabel$*` / `$jabel$exact$*` helpers, and `MatchException` to `IllegalStateException`. |
 | `CompactMainFeature` | Java 25 | Bytecode-lowered | Enables compact source files and instance `main` methods (JEP 512) with implicit `java.base` package imports and Java 8 `public static void main(String[])` entry-point bridging / visibility promotion. |
 
 Frontend-only modules already desugar to standard Java 8 bytecode inside `javac` once their `Source.Feature` gates are unlocked; bytecode-lowered modules rewrite Java 9–25 classfile attributes, superclasses, `invokedynamic` bootstraps, and entry points in-memory to valid `v52` bytecode with no runtime support library.
@@ -66,9 +46,9 @@ and Shadow-relocated ASM + `net.lenni0451:Reflect` (`net.morphismmc.jabel.shaded
 | Module | Purpose | Details |
 | :--- | :--- | :--- |
 | root (`src/`) | Self-contained `javac` `Plugin` JAR | this doc + root `AGENTS.md` |
-| `integration-tests` | End-to-end suite compiled with JDK 25 → `v52` through the shaded JAR (flagless), statically audited, and executed on a real Java 8 HotSpot runtime | `net.morphismmc.jabel.it` (1:1 `*Fixture` / `*Test` per feature module + `Java8ComplianceTest`) |
+| `integration-tests` | End-to-end suite compiled with JDK 25 → `v52` through the shaded JAR (flagless), statically audited, and executed on a real Java 8 HotSpot runtime | `net.morphismmc.jabel.it` (`*Fixture` / `*Test` coverage + `Java8ComplianceTest`) |
 
-`integration-tests` keeps both `src/main/java` (`*Fixture`, plus default-package `CompactMainFixture.java`) and `src/test/java` (`*Test` and the zero-dependency `Java8ComplianceTest`) so Gradle exercises both `annotationProcessor` and `testAnnotationProcessor`, cross-compilation-unit consumption of already-lowered `.class` files, and the runtime `Reflect` module-opening fallback.
+`integration-tests` keeps both `src/main/java` (`*Fixture`, plus default-package `CompactMainFixture.java`) and `src/test/java` (`*Test` and the zero-dependency `Java8ComplianceTest`) so Gradle exercises both `annotationProcessor` and `testAnnotationProcessor`, cross-compilation-unit consumption of already-lowered `.class` files, and the shaded `Reflect` access path under Gradle.
 
 ## Building & Verification
 

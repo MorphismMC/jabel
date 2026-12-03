@@ -1,20 +1,19 @@
-package net.morphismmc.jabel.lowering;
+package net.morphismmc.jabel.feature;
 
 import java.util.Collections;
 import java.util.Set;
-import net.morphismmc.jabel.JabelConfig;
+import net.morphismmc.jabel.lowering.BytecodeLowerer;
 import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.Unmodifiable;
 import org.jspecify.annotations.Nullable;
-import org.objectweb.asm.ClassVisitor;
 
 /**
- * Defines a language feature lowered or enabled by {@code jabel}.
+ * Defines a language feature enabled and/or lowered by {@code jabel}.
  */
 public interface LanguageFeature {
 
     /**
-     * Exact {@code com.sun.tools.javac.code.Source$Feature} enum constant names to unlock in javac.
+     * Exact {@code Source.Feature} enum constant names to unlock in javac.
      */
     @Contract(pure = true)
     @Unmodifiable
@@ -33,18 +32,10 @@ public interface LanguageFeature {
     }
 
     /**
-     * Fast predicate indicating whether the scanned class requires bytecode transformation by this module.
+     * Pure ASM bytecode lowerer for this feature, or {@code null} for frontend-only features.
      */
     @Contract(pure = true)
-    default boolean needsTransformation(ClassMetadata metadata, JabelConfig config) {
-        return false;
-    }
-
-    /**
-     * Creates an ASM {@link ClassVisitor} for bytecode lowering, or {@code null} for frontend-only modules.
-     */
-    default @Nullable ClassVisitor createVisitor(
-            ClassVisitor delegate, ClassMetadata metadata, LoweringContext context) {
+    default @Nullable BytecodeLowerer lowerer() {
         return null;
     }
 }

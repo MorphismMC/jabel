@@ -10,18 +10,13 @@ import com.sun.source.util.TreePath;
 import com.sun.source.util.TreePathScanner;
 import com.sun.source.util.Trees;
 import java.io.IOException;
-import java.util.EnumSet;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Set;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.util.Elements;
 import javax.tools.Diagnostic;
-import javax.tools.JavaFileManager;
-import javax.tools.JavaFileObject;
-import javax.tools.StandardLocation;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -31,22 +26,12 @@ import org.jspecify.annotations.Nullable;
  */
 final class PhantomSymbolGuard extends TreePathScanner<Void, @Nullable Void> {
 
-    private static final List<JavaFileManager.Location> PACKAGE_LOOKUP_LOCATIONS = List.of(
-            StandardLocation.CLASS_OUTPUT,
-            StandardLocation.CLASS_PATH,
-            StandardLocation.PLATFORM_CLASS_PATH,
-            StandardLocation.SYSTEM_MODULES);
-
-    private static final Set<JavaFileObject.Kind> PACKAGE_CONTENT_KINDS =
-            EnumSet.of(JavaFileObject.Kind.CLASS, JavaFileObject.Kind.SOURCE, JavaFileObject.Kind.OTHER);
-
     private final Trees trees;
     private final Elements elements;
     private final CompilationUnitTree compilationUnit;
     private final Set<String> phantomBinaryNames;
     private final Set<String> phantomCanonicalPrefixes;
-    private final Set<String> phantomPackages;
-    private final @Nullable JavaFileManager originalFileManager;
+    private final Set<String> phantomOnlyPackages;
     private @Nullable CharSequence sourceText;
     private boolean insideImport;
 
@@ -55,21 +40,16 @@ final class PhantomSymbolGuard extends TreePathScanner<Void, @Nullable Void> {
             Elements elements,
             CompilationUnitTree compilationUnit,
             Set<String> phantomBinaryNames,
-            @Nullable JavaFileManager originalFileManager) {
+            Set<String> phantomOnlyPackages) {
         this.trees = trees;
         this.elements = elements;
         this.compilationUnit = compilationUnit;
         this.phantomBinaryNames = phantomBinaryNames;
-        this.originalFileManager = originalFileManager;
+        this.phantomOnlyPackages = phantomOnlyPackages;
         this.phantomCanonicalPrefixes = new HashSet<>();
-        this.phantomPackages = new HashSet<>();
         for (String binary : phantomBinaryNames) {
             phantomCanonicalPrefixes.add(binary);
             phantomCanonicalPrefixes.add(binary.replace('$', '.'));
-            int lastDot = binary.lastIndexOf('.');
-            if (lastDot > 0) {
-                phantomPackages.add(binary.substring(0, lastDot));
-            }
         }
     }
 
@@ -85,9 +65,9 @@ final class PhantomSymbolGuard extends TreePathScanner<Void, @Nullable Void> {
         // Wildcard imports (e.g. `import java.lang.runtime.*;`) only compile because phantom
         // class injection makes the package appear non-empty. Flag them when the package exists
         // solely because of phantoms — stock javac under --release 8 rejects them as missing.
-        if (!node.isStatic() && target.endsWith(".*") && originalFileManager != null) {
+        if (!node.isStatic() && target.endsWith(".*")) {
             String pkg = target.substring(0, target.length() - 2);
-            if (phantomPackages.contains(pkg) && !packageExistsOutsidePhantoms(originalFileManager, pkg)) {
+            if (phantomOnlyPackages.contains(pkg)) {
                 reportPhantomUsage(node, pkg);
                 return null;
             }
@@ -146,6 +126,7 @@ final class PhantomSymbolGuard extends TreePathScanner<Void, @Nullable Void> {
             Element enclosing = element.getEnclosingElement();
             if (enclosing instanceof TypeElement owner) {
                 String ownerBinary = elements.getBinaryName(owner).toString();
+                // java.lang.Record declares equals/hashCode/toString overrides that every record call site resolves to
                 if (!"java.lang.Record".equals(ownerBinary)
                         && phantomBinaryNames.contains(ownerBinary)
                         && !isCompilerGenerated(node)) {
@@ -184,25 +165,6 @@ final class PhantomSymbolGuard extends TreePathScanner<Void, @Nullable Void> {
             }
         }
         return sourceText.isEmpty() ? null : sourceText;
-    }
-
-    /**
-     * Whether {@code pkg} has real entries on the compilation file manager — queried on the
-     * <em>unwrapped</em> manager so phantom injection cannot make a phantom-only package
-     * (e.g. {@code java.lang.runtime}) appear to exist.
-     */
-    private static boolean packageExistsOutsidePhantoms(JavaFileManager fileManager, String pkg) {
-        for (JavaFileManager.Location location : PACKAGE_LOOKUP_LOCATIONS) {
-            try {
-                Iterable<JavaFileObject> entries = fileManager.list(location, pkg, PACKAGE_CONTENT_KINDS, false);
-                if (entries.iterator().hasNext()) {
-                    return true;
-                }
-            } catch (IOException | RuntimeException e) {
-                // Location not supported by this file manager — try the next one.
-            }
-        }
-        return false;
     }
 
     private void reportPhantomUsage(Tree node, String binaryName) {

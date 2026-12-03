@@ -1,8 +1,10 @@
-package net.morphismmc.jabel.test;
+package net.morphismmc.jabel;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import net.morphismmc.jabel.feature.BuiltInFeatures;
 import org.objectweb.asm.Attribute;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
@@ -21,25 +23,16 @@ import org.objectweb.asm.Type;
  */
 public final class BytecodeAuditor {
 
-    private static final Set<String> FORBIDDEN_TYPES = Set.of(
-            "java/lang/Record",
-            "java/lang/runtime/ObjectMethods",
-            "java/lang/runtime/SwitchBootstraps",
-            "java/lang/runtime/ExactConversionsSupport",
-            "java/lang/MatchException",
-            "java/lang/Enum$EnumDesc",
-            "java/lang/constant/ClassDesc",
-            "java/lang/constant/ConstantDesc",
-            "java/lang/constant/DynamicConstantDesc",
-            "java/lang/constant/DirectMethodHandleDesc",
-            "java/lang/constant/DirectMethodHandleDesc$Kind",
-            "java/lang/constant/MethodHandleDesc",
-            "java/lang/constant/MethodTypeDesc",
-            "java/lang/invoke/ConstantBootstraps",
-            "java/lang/invoke/TypeDescriptor",
-            "java/lang/invoke/TypeDescriptor$OfField",
-            "java/lang/invoke/TypeDescriptor$OfMethod",
-            "java/lang/invoke/StringConcatFactory");
+    private static final Set<String> FORBIDDEN_TYPES = buildForbiddenTypes();
+
+    private static Set<String> buildForbiddenTypes() {
+        Set<String> types = new HashSet<>();
+        for (String binaryName : BuiltInFeatures.phantomSymbols()) {
+            types.add(binaryName.replace('.', '/'));
+        }
+        types.add("java/lang/invoke/StringConcatFactory");
+        return Set.copyOf(types);
+    }
 
     private BytecodeAuditor() {}
 

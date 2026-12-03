@@ -3,74 +3,108 @@ package net.morphismmc.jabel.javac;
 import com.sun.source.util.JavacTask;
 import java.io.IOException;
 import java.io.InputStream;
-import java.util.LinkedHashSet;
+import java.util.Collections;
+import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import javax.tools.JavaFileManager;
 import javax.tools.JavaFileObject;
 import javax.tools.StandardLocation;
-import net.morphismmc.jabel.JabelConfig;
-import net.morphismmc.jabel.lowering.BytecodeLoweringPipeline;
-import net.morphismmc.jabel.lowering.LanguageFeature;
+import net.morphismmc.jabel.config.JabelConfig;
 import net.morphismmc.jabel.lowering.LoweringContext;
+import net.morphismmc.jabel.lowering.LoweringPipeline;
 import org.jspecify.annotations.Nullable;
 import org.objectweb.asm.ClassReader;
 
 /**
  * Entry point of {@code net.morphismmc.jabel.javac} that wires the thin javac frontend
- * and the bidirectional {@link InterceptingFileManager} into a {@link JavacTask}.
+ * and the bidirectional {@link JabelFileManager} into a {@link JavacTask}.
  */
 public final class JavacFrontend {
 
-    private static final List<JavaFileManager.Location> SUPERCLASS_LOOKUP_LOCATIONS = List.of(
+    private static final List<JavaFileManager.Location> CLASS_LOOKUP_LOCATIONS = List.of(
             StandardLocation.CLASS_OUTPUT,
             StandardLocation.CLASS_PATH,
             StandardLocation.PLATFORM_CLASS_PATH,
             StandardLocation.SYSTEM_MODULES);
 
+    private static final Set<JavaFileObject.Kind> PACKAGE_CONTENT_KINDS =
+            EnumSet.of(JavaFileObject.Kind.CLASS, JavaFileObject.Kind.SOURCE, JavaFileObject.Kind.OTHER);
+
     private JavacFrontend() {}
 
-    public static void install(JavacTask task, JabelConfig config, List<LanguageFeature> features) {
-        Object context = JavacInternals.getContext(task);
-        if (!JavacInternals.isJava8Target(context)) {
-            JavacInternals.reportWarning(
-                    context,
-                    "Jabel is inactive for this compilation: it only lowers bytecode when targeting Java 8"
-                            + " (--release 8)");
+    public static void install(
+            JavacTask task,
+            JabelConfig config,
+            Set<String> featuresToUnlock,
+            Set<String> phantomSymbols,
+            LoweringPipeline pipeline) {
+        JavacInternals javac = JavacInternals.of(task);
+        String target = javac.targetName();
+        // Unknown javac layout (null target) preserves the historical behavior of always installing.
+        // Jabel must not attach to compilations for newer targets: its CLASS_OUTPUT interception
+        // would clamp the classfile version to v52 while leaving Java 9+ bootstrap methods intact.
+        if (target != null && !"JDK1_8".equals(target)) {
+            javac.warn("Jabel is inactive for this compilation: it only lowers bytecode when targeting Java 8"
+                    + " (--release 8)");
             return;
         }
 
-        Set<String> featuresToUnlock = new LinkedHashSet<>();
-        Set<String> phantomSymbols = new LinkedHashSet<>();
-
-        for (LanguageFeature feature : features) {
-            featuresToUnlock.addAll(feature.featureNames());
-            phantomSymbols.addAll(feature.phantomSymbols());
-        }
-
-        JavacInternals.FeatureUnlockLease lease = JavacInternals.unlockFeatures(featuresToUnlock);
+        Set<String> unlocked = Set.copyOf(featuresToUnlock);
+        Set<String> phantoms = Set.copyOf(phantomSymbols);
+        SourceFeatures.Lease lease = SourceFeatures.unlock(javac.features(), unlocked);
         try {
-            BytecodeLoweringPipeline pipeline = new BytecodeLoweringPipeline(features);
-            JavaFileManager originalFm = JavacInternals.getFileManager(context);
+            JavaFileManager originalFm = javac.fileManager();
+            Set<String> phantomOnlyPackages = findPhantomOnlyPackages(originalFm, phantoms);
             LoweringContext loweringContext = new LoweringContext(
-                    config,
-                    message -> JavacInternals.reportWarning(context, message),
-                    internalName -> resolveSuperName(originalFm, internalName));
+                    config, javac::warn, internalName -> resolveSuperName(originalFm, internalName));
 
-            JavaFileManager wrappedFm =
-                    InterceptingFileManager.wrap(originalFm, phantomSymbols, pipeline, loweringContext);
-            JavacInternals.replaceFileManager(context, task, originalFm, wrappedFm);
+            JavaFileManager wrappedFm = JabelFileManager.wrap(originalFm, phantoms, pipeline, loweringContext);
+            javac.replaceFileManager(originalFm, wrappedFm);
 
-            JavacInternals.configureImplicitClassJavaBaseImports(context, featuresToUnlock);
-            JavacInternals.configureTransPatternsTarget(context, featuresToUnlock);
-            JavacInternals.syncCachedFeatureFlags(context, featuresToUnlock);
+            JavacFeaturePatches.apply(javac, unlocked, phantomOnlyPackages);
 
             task.addTaskListener(
-                    new CompilationLifecycleListener(task, phantomSymbols, loweringContext, originalFm, lease));
+                    new CompilationTaskListener(task, phantoms, phantomOnlyPackages, loweringContext, lease));
+            if (config.debug()) {
+                javac.note("Jabel initialized: " + config);
+            }
         } catch (Throwable t) {
             lease.close();
             throw t;
         }
+    }
+
+    private static Set<String> findPhantomOnlyPackages(JavaFileManager originalFm, Set<String> phantoms) {
+        Set<String> candidatePackages = new HashSet<>();
+        for (String binary : phantoms) {
+            int lastDot = binary.lastIndexOf('.');
+            if (lastDot > 0) {
+                candidatePackages.add(binary.substring(0, lastDot));
+            }
+        }
+        Set<String> phantomOnly = new HashSet<>();
+        for (String pkg : candidatePackages) {
+            if (!packageExistsOutsidePhantoms(originalFm, pkg)) {
+                phantomOnly.add(pkg);
+            }
+        }
+        return Collections.unmodifiableSet(phantomOnly);
+    }
+
+    private static boolean packageExistsOutsidePhantoms(JavaFileManager fileManager, String pkg) {
+        for (JavaFileManager.Location location : CLASS_LOOKUP_LOCATIONS) {
+            try {
+                Iterable<JavaFileObject> entries = fileManager.list(location, pkg, PACKAGE_CONTENT_KINDS, false);
+                if (entries.iterator().hasNext()) {
+                    return true;
+                }
+            } catch (IOException | RuntimeException e) {
+                // Location not supported by this file manager — try the next one.
+            }
+        }
+        return false;
     }
 
     /**
@@ -80,15 +114,14 @@ public final class JavacFrontend {
      */
     private static @Nullable String resolveSuperName(JavaFileManager fm, String internalName) {
         String binaryName = internalName.replace('/', '.');
-        for (JavaFileManager.Location location : SUPERCLASS_LOOKUP_LOCATIONS) {
+        for (JavaFileManager.Location location : CLASS_LOOKUP_LOCATIONS) {
             try {
                 JavaFileObject jfo = fm.getJavaFileForInput(location, binaryName, JavaFileObject.Kind.CLASS);
                 if (jfo == null) {
                     continue;
                 }
                 try (InputStream in = jfo.openInputStream()) {
-                    String superName = new ClassReader(in).getSuperName();
-                    return "java/lang/Record".equals(superName) ? "java/lang/Object" : superName;
+                    return new ClassReader(in).getSuperName();
                 }
             } catch (IOException | RuntimeException | LinkageError e) {
                 // Location unsupported by this file manager or class not present — try next.

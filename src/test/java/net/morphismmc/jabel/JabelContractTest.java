@@ -1,4 +1,4 @@
-package net.morphismmc.jabel.test;
+package net.morphismmc.jabel;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -16,6 +16,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.tools.Diagnostic;
+import net.morphismmc.jabel.config.JabelConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledForJreRange;
 import org.junit.jupiter.api.condition.JRE;
@@ -601,6 +602,34 @@ class JabelContractTest {
                 () -> InMemoryCompilerHarness.compile(
                         Map.of("p.Rec", "package p; public record Rec(int x) {}"), "disable=records"),
                 "removed disable= option should be rejected as unknown");
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> JabelConfig.parse("debug=yes"),
+                "non-boolean option values should be rejected");
+        assertFalse(JabelConfig.parse("debug=false").debug());
+    }
+
+    @Test
+    void nonJava8TargetGuardAndDebugNotice() {
+        InMemoryCompilerHarness.CompilationResult jdk17Res = InMemoryCompilerHarness.compileWithOptions(
+                Map.of("p.Jdk17Sample", "package p; public record Jdk17Sample(int x) {}"), List.of("--release", "17"));
+        assertTrue(jdk17Res.success(), jdk17Res.formattedDiagnostics());
+        assertTrue(
+                jdk17Res.diagnostics().stream()
+                        .anyMatch(d -> d.getKind() == Diagnostic.Kind.WARNING
+                                && d.getMessage(Locale.ROOT).contains("Jabel is inactive for this compilation")),
+                "Expected non-Java-8 inactivity warning, got:\n" + jdk17Res.formattedDiagnostics());
+        byte[] jdk17Bytes = jdk17Res.classes().get("p.Jdk17Sample");
+        int majorVersion = ((jdk17Bytes[6] & 0xFF) << 8) | (jdk17Bytes[7] & 0xFF);
+        assertEquals(Opcodes.V17, majorVersion, "Expected untouched Java 17 classfile version");
+
+        InMemoryCompilerHarness.CompilationResult debugRes = InMemoryCompilerHarness.compileAndAudit(
+                Map.of("p.DebugRec", "package p; public record DebugRec(int x) {}"), "debug");
+        assertTrue(debugRes.success());
+        String debugConfigString = JabelConfig.parse("debug").toString();
+        assertTrue(
+                debugConfigString.contains("debug=true"),
+                "Expected non-empty JabelConfig.toString(), got: '" + debugConfigString + "'");
     }
 
     @Test
