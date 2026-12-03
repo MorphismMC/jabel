@@ -7,7 +7,7 @@
       "initial-version": "2.0.0",
       "include-component-in-tag": false,
       "include-v-in-tag": true,
-      "draft": true,
+      "draft": false,
       "changelog-path": "CHANGELOG.md",
       "changelog-sections": [
         { "type": "feat", "section": "Features" },

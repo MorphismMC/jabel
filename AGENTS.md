@@ -254,19 +254,22 @@ We follow [Conventional Commits](https://www.conventionalcommits.org/) (e.g.,
 - `release-please-config.json` and `.release-please-manifest.json` drive
   Release Please (`release-type: simple`, `bootstrap-sha` anchored at
   `ad06a0be7d6f3bb41fdba149df21b4963036fe6c`, `initial-version: 2.0.0`,
-  `draft: true`, updating `CHANGELOG.md` plus generic markers in
+  `draft: false`, updating `CHANGELOG.md` plus generic markers in
   `gradle.properties`, `README.md`, and `docs/configuration.md`).
 - `.github/workflows/release.yml` runs on `main` pushes and `workflow_dispatch`
   (with `dry_run` and manual `version` recovery):
   - `release-please` runs `googleapis/release-please-action@v4` using
     `RELEASE_PLEASE_TOKEN` (falling back to `GITHUB_TOKEN`; setting a PAT
     lets `CI` trigger automatically on Release Please PRs) to maintain the
-    release PR and create a draft GitHub Release (`vX.Y.Z`) on merge.
+    release PR and create a published GitHub Release (`vX.Y.Z`) on merge.
+    `draft: false` is required — draft releases lazily create their tag, so
+    the same run's release-PR phase cannot see the just-created release and
+    opens a duplicate PR re-listing every commit (release-please#1650).
   - `publish` runs under `environment: release` when `release_created == 'true'`
     (or on `workflow_dispatch`) via `.github/scripts/publish-release.sh`: checks
     out the release commit, runs `./gradlew check assemble` + `smoke-reflect.sh`,
     stages the 3 Maven JARs (`jabel`, `sources`, `javadoc`) + `SHA256SUMS.txt`,
     publishes `net.morphismmc:jabel` to `https://repo.morphismmc.net/releases`
     (`ci-deploy` / `CI_DEPLOY_TOKEN`), uploads assets, appends the setup/checksum
-    block to the release notes, and publishes the draft release via `gh release edit --draft=false`.
+    block to the release notes, and finalizes the release via `gh release edit --draft=false`.
 - `jitpack.yml` builds on `openjdk21` via `./gradlew publishToMavenLocal`.
