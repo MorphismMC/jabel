@@ -1,4 +1,4 @@
-# Architecture & Contributor Guide
+# Architecture Guide
 
 Jabel v2 replaces ByteBuddy instrumentation and AST-level desugaring with a decoupled two-stage pipeline that compiles modern Java 9–25 syntax down to strict Java 8 (`v52`) bytecode with **zero runtime dependencies**.
 
@@ -38,6 +38,24 @@ net.morphismmc.jabel.feature    Built-in language feature modules
 net.morphismmc.jabel.lowering   Pure ASM lowering engine
 ```
 
+## Built-In Feature Modules
+
+Each module implements `LanguageFeature` in `src/main/java/net/morphismmc/jabel/feature` and is registered in `BuiltInFeatures.ALL` in `ClassVisitor` chain order (first = outermost; `SwitchPatternFeature` must precede `PrimitivePatternFeature`):
+
+| Module | Introduced in | Kind | Lowering behavior |
+| :--- | :--- | :--- | :--- |
+| `ModernSyntaxFeature` | Java 9–16 | Frontend-only | Unlocks `var`, switch expressions, text blocks, `instanceof` pattern matching, diamond anonymous classes, effectively final try-with-resources, `@SafeVarargs` on private methods, `DEPRECATION_ON_IMPORT` suppression, and local enums / static inner members. |
+| `PrivateInterfaceMethodFeature` | Java 9 | Bytecode-lowered | Rewrites private interface methods to `public synthetic` interface methods and updates call sites and method handles. |
+| `RecordFeature` | Java 16 | Bytecode-lowered | No `@Desugar` annotation required. Replaces `java.lang.Record` superclass with `java.lang.Object`, strips the `Record` attribute, and expands `ObjectMethods.bootstrap` `invokedynamic` calls into `$jabel$record$*` helpers with exact JDK `equals`/`hashCode`/`toString` semantics. |
+| `SealedFeature` | Java 17 | Bytecode-lowered | Strips the `PermittedSubclasses` attribute by default for strict Java 8 classfiles, or completes and retains it when `keep-sealed-metadata` is enabled. |
+| `SwitchPatternFeature` | Java 21 | Bytecode-lowered | Lowers `SwitchBootstraps.typeSwitch` and `enumSwitch` `invokedynamic` sites into synthetic `$jabel$*` static helper methods (supporting record patterns, guards, and enum/`String`/primitive selectors), and lowers `MatchException` to `IllegalStateException`. |
+| `PrimitivePatternFeature` | Java 25 | Bytecode-lowered | Unlocks primitive types in `instanceof` and `switch` patterns (JEP 507) across `boolean`, `long`, `float`, `double`, and narrowing `int`, and lowers `ExactConversionsSupport` calls into self-contained Java 8 arithmetic helpers (`$jabel$exact$*`). |
+| `UnnamedVariableFeature` | Java 22 | Frontend-only | Unlocks unnamed variables and patterns `_` (JEP 456). |
+| `FlexibleConstructorFeature` | Java 25 | Frontend-only | Unlocks statements before `super(...)` / `this(...)` in constructors (JEP 513). |
+| `CompactMainFeature` | Java 25 | Bytecode-lowered | Enables compact source files and instance `main` methods (JEP 512) with implicit `java.base` package imports and Java 8 `public static void main(String[])` entry-point bridging / visibility promotion. |
+
+Frontend-only modules already desugar to standard Java 8 bytecode inside `javac` once their `Source.Feature` gates are unlocked; bytecode-lowered modules rewrite Java 9–25 classfile attributes, superclasses, `invokedynamic` bootstraps, and entry points in-memory to valid `v52` bytecode with no runtime support library.
+
 ## Repository Modules
 
 The repository is a single-artifact build — the **root project** is the
@@ -48,21 +66,10 @@ and Shadow-relocated ASM + `net.lenni0451:Reflect` (`net.morphismmc.jabel.shaded
 | Module | Purpose | Details |
 | :--- | :--- | :--- |
 | root (`src/`) | Self-contained `javac` `Plugin` JAR | this doc + root `AGENTS.md` |
-| `example` | End-to-end sample compiled with JDK 25 → `v52`, statically audited, and executed on a real Java 8 HotSpot runtime | [Module README](../example/README.md) |
+| `integration-tests` | End-to-end suite compiled with JDK 25 → `v52` through the shaded JAR (flagless), statically audited, and executed on a real Java 8 HotSpot runtime | `net.morphismmc.jabel.it` (1:1 `*Fixture` / `*Test` per feature module + `Java8ComplianceTest`) |
 
-## Building & Cross-JDK Verification Matrix
+`integration-tests` keeps both `src/main/java` (`*Fixture`, plus default-package `CompactMainFixture.java`) and `src/test/java` (`*Test` and the zero-dependency `Java8ComplianceTest`) so Gradle exercises both `annotationProcessor` and `testAnnotationProcessor`, cross-compilation-unit consumption of already-lowered `.class` files, and the runtime `Reflect` module-opening fallback.
 
-Run all contract tests across **JDK 17**, **JDK 21**, and **JDK 25**, strict `v52` bytecode auditing, and real **HotSpot Java 8** runtime tests with:
+## Building & Verification
 
-```shell
-./gradlew clean check
-```
-
-Targeted verification tasks:
-
-```shell
-./gradlew testJdkMatrix                       # contract tests on JDK 17, 21, and 25
-./gradlew test                                # contract tests on JDK 25
-./gradlew :example:test                       # JUnit 4 suite executed on a Java 8 HotSpot toolchain
-./gradlew :example:auditExampleBytecode       # static v52 bytecode audit of example output
-```
+See [CONTRIBUTING.md](../CONTRIBUTING.md#building--verification) for local prerequisites, the cross-JDK verification matrix (`./gradlew clean check`), and contributor guidelines.

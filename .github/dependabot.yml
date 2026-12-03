@@ -8,14 +8,9 @@ updates:
       time: "07:00"
       timezone: UTC
     groups:
-      gradle-plugins:
+      minor-and-patch:
         patterns:
           - "*"
-        dependency-type: direct
-        update-types:
-          - minor
-          - patch
-      minor-and-patch:
         update-types:
           - minor
           - patch

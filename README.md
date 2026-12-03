@@ -49,7 +49,6 @@ java {
     toolchain {
         languageVersion = JavaLanguageVersion.of(21) // JDK 17+ (e.g. 17, 21, 25)
     }
-    sourceCompatibility = JavaVersion.VERSION_21 // IDE language level
 }
 
 dependencies {
@@ -58,6 +57,7 @@ dependencies {
 
 tasks.compileJava {
     options.release.set(8)
+    sourceCompatibility = "21" // IDE language level
 }
 ```
 <!-- x-release-please-end -->
@@ -94,7 +94,43 @@ tasks.compileJava {
 ```
 <!-- x-release-please-end -->
 
-Jabel auto-starts from `-processorpath` and opens the needed `jdk.compiler` packages at runtime. See the [Configuration Reference](docs/configuration.md) for Groovy DSL, explicit `--add-opens` flags, test-compile setup, and `-Xplugin:jabel` options.
+Jabel auto-starts from `-processorpath` and opens the required `jdk.compiler` packages at runtime, so neither `fork` nor `--add-opens` flags are required. For test sources in Gradle, apply the same settings to `compileTestJava` / `testAnnotationProcessor` (Maven's `annotationProcessorPaths` applies to both main and test compilation automatically).
+
+### Raw `javac` & Plugin Options
+
+<!-- x-release-please-start-version -->
+```shell
+javac --release 8 -processorpath jabel-2.0.0.jar "-Xplugin:jabel keep-sealed-metadata" MyApp.java
+```
+<!-- x-release-please-end -->
+
+Available `-Xplugin:jabel` options (pass via `options.compilerArgs.add("-Xplugin:jabel ...")` in Gradle or `<compilerArgs><arg>-Xplugin:jabel ...</arg></compilerArgs>` in Maven):
+
+- `keep-sealed-metadata` (or `keep-sealed-metadata=true`): preserve `PermittedSubclasses` on sealed types instead of stripping it
+- `debug` (or `debug=true`): print the initialization summary
+
+<details>
+<summary>Explicit <code>--add-opens</code> flags (optional, avoids runtime fallback)</summary>
+
+Forking `javac` and passing these flags explicitly remains the preferred mechanism when strict module access is desired (prefix each flag with `-J` for Maven `<compilerArgs>` or raw `javac`):
+
+```kotlin
+tasks.compileJava {
+    options.release.set(8)
+    options.isFork = true
+    options.forkOptions.jvmArgs(
+        "--add-opens=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED",
+        "--add-opens=jdk.compiler/com.sun.tools.javac.code=ALL-UNNAMED",
+        "--add-opens=jdk.compiler/com.sun.tools.javac.comp=ALL-UNNAMED",
+        "--add-opens=jdk.compiler/com.sun.tools.javac.jvm=ALL-UNNAMED",
+        "--add-opens=jdk.compiler/com.sun.tools.javac.main=ALL-UNNAMED",
+        "--add-opens=jdk.compiler/com.sun.tools.javac.processing=ALL-UNNAMED",
+        "--add-opens=jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED",
+    )
+}
+```
+
+</details>
 
 ## Supported Syntax
 
@@ -109,7 +145,7 @@ Jabel auto-starts from `-processorpath` and opens the needed `jdk.compiler` pack
 > [!NOTE]
 > Standard library APIs added in Java 9+ (such as `List.of()`, `String.isBlank()`, or covariant `ByteBuffer.flip()` overrides) remain rejected under `--release 8`.
 
-See [Supported Language Features](docs/features.md) for module IDs and per-feature lowering behavior.
+See [Built-In Feature Modules](docs/architecture.md#built-in-feature-modules) for per-feature lowering behavior.
 
 ## How It Works
 
@@ -120,11 +156,11 @@ flowchart LR
     Backend --> Out["Strict Java 8 v52 .class (Zero Runtime Deps)"]
 ```
 
-See the [Architecture & Contributor Guide](docs/architecture.md) for pipeline details and contributor verification commands.
+See the [Architecture Guide](docs/architecture.md) for pipeline and lowering details.
 
 ## IDE Setup
 
-Keep your IDE source language level on the toolchain JDK (via `java.sourceCompatibility` in Gradle) while `options.release.set(8)` targets Java 8 bytecode. To flag Java 9+ standard library APIs inside IntelliJ IDEA:
+Keep your IDE source language level on the toolchain JDK (via `sourceCompatibility` on `compileJava` in Gradle — setting `java.sourceCompatibility` does not take effect alongside `options.release`) while `options.release.set(8)` targets Java 8 bytecode. To flag Java 9+ standard library APIs inside IntelliJ IDEA:
 
 1. Open **Configure inspections** on the language level / API usage inspection.
 2. Find **Usages of API which isn't available at the configured language level**.
@@ -136,11 +172,8 @@ Keep your IDE source language level on the toolchain JDK (via `java.sourceCompat
 
 | Guide | Contents |
 | :--- | :--- |
-| [Supported Language Features](docs/features.md) | Feature matrix, module IDs, and lowering behavior |
-| [Configuration Reference](docs/configuration.md) | Gradle, Maven, raw `javac`, and `-Xplugin:jabel` options |
-| [Architecture &amp; Contributor Guide](docs/architecture.md) | Two-stage v2 pipeline, package DAG, and test matrix |
-| [Example Module](example/README.md) | End-to-end JDK 25 → Java 8 HotSpot verification sample |
-| [Contributing Guide](CONTRIBUTING.md) | Local setup, code checks, Conventional Commits, and PRs |
+| [Architecture Guide](docs/architecture.md) | Two-stage v2 pipeline, package DAG, and feature lowering modules |
+| [Contributing Guide](CONTRIBUTING.md) | Local setup, verification matrix, Conventional Commits, and PRs |
 | [Changelog](CHANGELOG.md) | Release history and notable changes |
 
 ## Credits & License

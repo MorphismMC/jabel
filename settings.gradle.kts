@@ -12,7 +12,7 @@ plugins {
 }
 
 dependencyResolutionManagement {
-    repositoriesMode.set(RepositoriesMode.PREFER_PROJECT)
+    repositoriesMode = RepositoriesMode.PREFER_PROJECT
     repositories {
         mavenCentral()
     }
@@ -20,4 +20,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "jabel"
 
-include("example")
+include("integration-tests")

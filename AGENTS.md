@@ -30,8 +30,8 @@ JAR). Plugin sources live directly in `src/` at the repository root.
 | :--- | :--- |
 | `src/main/java/net/morphismmc/jabel/` | The plugin: `JabelPlugin`, `JabelConfig`, `javac/` frontend, `feature/` modules, `lowering/` ASM engine |
 | `src/test/java/` | JUnit 5 contract/boundary tests (`InMemoryCompilerHarness`, `BytecodeAuditor`, `ArchitectureBoundaryTest`) |
-| `example/` | End-to-end sample compiled by JDK 25 → v52, executed on a real Java 8 HotSpot runtime. Has its own `README.md` + `AGENTS.md` — read them before editing. |
-| `docs/` | `architecture.md`, `configuration.md`, `features.md` |
+| `integration-tests/` | End-to-end suite compiled by JDK 25 (flagless through the shaded JAR) → `v52`, statically audited, and executed on a real Java 8 HotSpot runtime. |
+| `docs/` | `architecture.md` |
 
 ## Build & test
 
@@ -47,10 +47,13 @@ toolchains are independent of the daemon JVM.
 ./gradlew build                # assemble + check
 ./gradlew testJdkMatrix        # contract tests on JDK 17/21/25
 ./gradlew test                 # contract tests on JDK 25 (default test JVM)
-./gradlew :example:test        # runs on a Java 8 toolchain
-./gradlew :example:auditExampleBytecode       # static v52 audit of example output
-./gradlew publish              # publishes to https://repo.morphismmc.net/releases
-                               # (user: ci-deploy, password: $CI_DEPLOY_TOKEN)
+./gradlew :integration-tests:test # runs JUnit 5 + v52 bytecode compliance on a Java 8 toolchain
+./gradlew publishAllPublicationsToMorphismMCRepository
+                               # publishes to MorphismMC Maven
+                               # (requires MORPHISMMC_MAVEN_URL / NAME / TOKEN)
+./gradlew publishAndReleaseToMavenCentral
+                               # publishes & releases to Maven Central
+                               # (ORG_GRADLE_PROJECT_mavenCentral* + signingInMemoryKey*)
 ```
 
 Group comes from `gradle.properties` (`jabel.group`). `jabel.version` uses a
@@ -67,8 +70,8 @@ Dependencies are managed in `gradle/libs.versions.toml`.
 All archives (`jabel`, `sources`, `javadoc`) are built reproducibly
 (`isReproducibleFileOrder`, no preserved timestamps) and hashed into
 `SHA256SUMS.txt` during release packaging.
-The shaded JAR is exposed to `example` via the consumable `jabelShadedPlugin`
-configuration (`project(":", configuration = "jabelShadedPlugin")`).
+The shaded JAR is exposed to `integration-tests` via the consumable `jabelShadedPlugin`
+configuration (`projects.jabel` with capability `net.morphismmc:jabel-shaded-plugin`).
 
 ## Architecture constraints (enforced — do not break)
 
@@ -143,12 +146,14 @@ hard requirements, not suggestions:
    follow the `DISABLE_FIELD_ALLOW_DEPRECATION_ON_IMPORT` pattern in
    `syncCachedFeatureFlags`).
 4. Add forbidden output types to `BytecodeAuditor.FORBIDDEN_TYPES` and to
-   `forbiddenJava9Tokens` in `example/build.gradle.kts` (example audit) as needed.
+   `Java8ComplianceTest.FORBIDDEN_TYPES` in `integration-tests/src/test` as needed.
 5. Tests: extend `JabelContractTest` (use `@EnabledForJreRange` when the syntax
-   needs a newer host javac). Cover: compile+audit, runtime semantics, and
-   phantom-symbol rejection if applicable.
-6. Update the option/module lists in `README.md`, `docs/features.md`, and
-   `docs/configuration.md`.
+   needs a newer host javac) to cover compile+audit, runtime semantics, and
+   phantom-symbol rejection if applicable, and add a matching
+   `net.morphismmc.jabel.it.<Feature>Fixture` + `<Feature>Test` pair in
+   `integration-tests/` to prove lowered bytecode loads, verifies, and executes
+   on a genuine Java 8 HotSpot runtime.
+6. Update the option/module lists in `README.md` and `docs/architecture.md`.
 
 ## Testing details
 
@@ -159,7 +164,27 @@ hard requirements, not suggestions:
   `InMemoryCompilerHarness.compileAndAudit` → `BytecodeAuditor.auditJava8Strict`.
 - `compileAndAudit` honors `keep-sealed-metadata` in `pluginArgs` when deciding
   whether `PermittedSubclasses` is a violation.
-- `example` uses JUnit 4 and runs on JDK 8; plugin tests use JUnit 5.
+- Both the root project and `integration-tests` use JUnit 5.
+- `integration-tests` is an isolated Gradle consumer subproject (`net.morphismmc.jabel.it`):
+  - Maps 1:1 to built-in feature modules in `docs/architecture.md`: `src/main/java`
+    holds `*Fixture` classes (`ModernSyntaxFixture`, `PrivateInterfaceMethodFixture`,
+    `RecordFixture`, `SealedFixture`, `SwitchPatternFixture`,
+    `UnnamedVariableFixture`, `PrimitivePatternFixture`,
+    `FlexibleConstructorFixture`, `FlexibleMainFixture`, plus default-package
+    `CompactMainFixture.java`), and `src/test/java` holds matching `*Test`
+    classes plus the zero-dependency raw-classfile parser `Java8ComplianceTest`
+    (keep `Java8ComplianceTest.FORBIDDEN_TYPES` in sync with
+    `BytecodeAuditor.FORBIDDEN_TYPES`).
+  - Compiles both `main` (`annotationProcessor`) and `test`
+    (`testAnnotationProcessor`) on JDK 25 through `jabelShadedPlugin` with
+    `options.release = 8` and no `--add-opens`, verifying the runtime `Reflect`
+    fallback under Gradle, cross-compilation-unit binary consumption of lowered
+    `main` `.class` files, and zero runtime dependencies on a genuine JDK 8
+    HotSpot test launcher.
+  - Spotless (`open-java-format` 21.x) is **not** applied to `integration-tests`
+    because Java 25 syntax (compact source files, Markdown Javadoc) exceeds its
+    parser; follow `.editorconfig` manually (UTF-8, LF, 4-space indentation,
+    trailing newline).
 
 ## Conventions
 
@@ -187,13 +212,12 @@ hard requirements, not suggestions:
 - Synthetic methods emitted into lowered bytecode use the `$jabel$` prefix
   (e.g. `$jabel$record$equals`, `$jabel$typeSwitch$0`, `$jabel$exact$*`,
   `$jabel$priv$<hash>$`).
-- The 7 `--add-opens` flags preferred by Jabel are single-sourced as
-  `jabelAddOpens` in the root `build.gradle.kts`: used by test JVM `jvmArgs`,
-  read by `example` via `rootProject.extra`, and baked into the generated
-  `net.morphismmc.jabel.BuildConfig` class (buildconfig plugin) that
-  `JavacInternals` consumes. When the flags are absent,
-  `JavacInternals`' static initializer falls back to opening `jdk.compiler` at
-  runtime via the shaded `net.lenni0451:Reflect` library.
+- The 7 `--add-opens` flags preferred by Jabel live in
+  `JavacInternals.REQUIRED_ADD_OPENS` (for error reporting) and
+  `jabelAddOpens` in the root `build.gradle.kts` (for root test JVM `jvmArgs`).
+  When the flags are absent, `JavacInternals`' static initializer falls back to
+  opening `jdk.compiler` at runtime via the shaded `net.lenni0451:Reflect`
+  library.
 
 ## Gotchas
 
@@ -224,9 +248,10 @@ hard requirements, not suggestions:
   init succeeds and the *first actual internal call* raises
   `missingOpensException` (call sites catch `InaccessibleObjectException`). Flags
   stay the primary path — the fallback uses internals hacks and must stay
-  best-effort, never the only mechanism. All `Test` JVMs and the `example`
-  compile run *with* `jabelAddOpens`; `.github/workflows/ci.yml` covers the
-  flagless `javac --release 8 -processorpath <shadowJar>` Reflect path via
+  best-effort, never the only mechanism. Root `Test` JVMs run *with*
+  `jabelAddOpens`; `:integration-tests` compiles flagless through Gradle (covering the
+  Reflect fallback under Gradle), and `.github/workflows/ci.yml` also covers the
+  raw flagless `javac --release 8 -processorpath <shadowJar>` Reflect path via
   `.github/scripts/smoke-reflect.sh` (still verify locally when changing
   `shadowJar` or `JavacInternals`).
   The shaded jar is a multi-release JAR (`Multi-Release: true` manifest +
@@ -255,7 +280,7 @@ We follow [Conventional Commits](https://www.conventionalcommits.org/) (e.g.,
   Release Please (`release-type: simple`, `bootstrap-sha` anchored at
   `ad06a0be7d6f3bb41fdba149df21b4963036fe6c`, `initial-version: 2.0.0`,
   `draft: false`, updating `CHANGELOG.md` plus generic markers in
-  `gradle.properties`, `README.md`, and `docs/configuration.md`).
+  `gradle.properties` and `README.md`).
 - `.github/workflows/release.yml` runs on `main` pushes and `workflow_dispatch`
   (with `dry_run` and manual `version` recovery):
   - `release-please` runs `googleapis/release-please-action@v4` using
@@ -269,7 +294,8 @@ We follow [Conventional Commits](https://www.conventionalcommits.org/) (e.g.,
     (or on `workflow_dispatch`) via `.github/scripts/publish-release.sh`: checks
     out the release commit, runs `./gradlew check assemble` + `smoke-reflect.sh`,
     stages the 3 Maven JARs (`jabel`, `sources`, `javadoc`) + `SHA256SUMS.txt`,
-    publishes `net.morphismmc:jabel` to `https://repo.morphismmc.net/releases`
-    (`ci-deploy` / `CI_DEPLOY_TOKEN`), uploads assets, appends the setup/checksum
+    publishes `net.morphismmc:jabel` to both MorphismMC Maven
+    (`MORPHISMMC_MAVEN_URL` / `MORPHISMMC_MAVEN_NAME` / `MORPHISMMC_MAVEN_TOKEN`)
+    and Maven Central (`MAVEN_CENTRAL_USERNAME` / `MAVEN_CENTRAL_PASSWORD` +
+    `SIGNING_IN_MEMORY_KEY*`), uploads assets, appends the setup/checksum
     block to the release notes, and finalizes the release via `gh release edit --draft=false`.
-- `jitpack.yml` builds on `openjdk21` via `./gradlew publishToMavenLocal`.

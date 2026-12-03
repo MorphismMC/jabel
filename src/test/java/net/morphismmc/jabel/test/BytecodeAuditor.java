@@ -32,6 +32,7 @@ public final class BytecodeAuditor {
             "java/lang/constant/ConstantDesc",
             "java/lang/constant/DynamicConstantDesc",
             "java/lang/constant/DirectMethodHandleDesc",
+            "java/lang/constant/DirectMethodHandleDesc$Kind",
             "java/lang/constant/MethodHandleDesc",
             "java/lang/constant/MethodTypeDesc",
             "java/lang/invoke/ConstantBootstraps",
@@ -78,6 +79,12 @@ public final class BytecodeAuditor {
                                 checkTypeName("interface", itf);
                             }
                         }
+                    }
+
+                    @Override
+                    public void visitInnerClass(String name, String outerName, String innerName, int access) {
+                        checkTypeName("innerClass", name);
+                        checkTypeName("outerClass", outerName);
                     }
 
                     @Override

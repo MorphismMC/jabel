@@ -15,7 +15,6 @@ import java.util.Map;
 import java.util.Set;
 import javax.tools.JavaFileManager;
 import net.lenni0451.reflect.Modules;
-import net.morphismmc.jabel.BuildConfig;
 import org.jetbrains.annotations.CheckReturnValue;
 import org.jspecify.annotations.Nullable;
 
@@ -24,6 +23,15 @@ import org.jspecify.annotations.Nullable;
  * has zero compile-time coupling to internal javac packages.
  */
 final class JavacInternals {
+
+    private static final List<String> REQUIRED_ADD_OPENS = List.of(
+            "--add-opens=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED",
+            "--add-opens=jdk.compiler/com.sun.tools.javac.code=ALL-UNNAMED",
+            "--add-opens=jdk.compiler/com.sun.tools.javac.comp=ALL-UNNAMED",
+            "--add-opens=jdk.compiler/com.sun.tools.javac.jvm=ALL-UNNAMED",
+            "--add-opens=jdk.compiler/com.sun.tools.javac.main=ALL-UNNAMED",
+            "--add-opens=jdk.compiler/com.sun.tools.javac.processing=ALL-UNNAMED",
+            "--add-opens=jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED");
 
     private static final Map<String, String> CACHED_ALLOW_FIELD_TO_FEATURE = Map.of(
             "allowRecords", "RECORDS",
@@ -516,7 +524,7 @@ final class JavacInternals {
     private static IllegalStateException missingOpensException(@Nullable Throwable cause) {
         return new IllegalStateException(
                 "Jabel requires the following JVM flags on the javac process:\n  "
-                        + String.join("\n  ", BuildConfig.REQUIRED_ADD_OPENS),
+                        + String.join("\n  ", REQUIRED_ADD_OPENS),
                 cause);
     }
 

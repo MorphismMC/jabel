@@ -2,15 +2,15 @@ import net.ltgt.gradle.errorprone.errorprone
 
 plugins {
     `java-library`
-    `maven-publish`
     alias(libs.plugins.shadow)
     alias(libs.plugins.spotless)
     alias(libs.plugins.openjavaformat)
-    alias(libs.plugins.buildconfig)
     alias(libs.plugins.errorprone)
+    alias(libs.plugins.vanniktech.maven.publish)
 }
 
 group = providers.gradleProperty("jabel.group").get()
+description = "Jabel - use modern Java 9-25 syntax when targeting Java 8."
 
 // jabel.version declares the release target (managed by Release Please on release PRs).
 // The effective version is derived from git state so development builds never
@@ -37,7 +37,7 @@ fun gitOutput(vararg args: String): String? = runCatching {
 val declaredVersion = providers.gradleProperty("jabel.version").get().removeSuffix("-SNAPSHOT")
 
 version = gradle.startParameter.projectProperties["jabel.version"]
-    ?.toString()?.trim()?.removePrefix("v")?.ifEmpty { null }
+    ?.trim()?.removePrefix("v")?.ifEmpty { null }
     ?: gitOutput("describe", "--tags", "--exact-match", "--match", "v[0-9]*")?.removePrefix("v")
     ?: (
         if (gitOutput("rev-parse", "-q", "--verify", "refs/tags/v$declaredVersion") == null) {
@@ -97,9 +97,7 @@ dependencies {
     testRuntimeOnly(libs.junit.platform.launcher)
 }
 
-// Single source of the --add-opens flags preferred by Jabel at runtime:
-// feeds test JVMs (jvmArgs), the example build (rootProject.extra), and the
-// generated net.morphismmc.jabel.BuildConfig class consumed by JavacInternals.
+// --add-opens flags passed to root test JVMs (kept in sync with JavacInternals.REQUIRED_ADD_OPENS).
 val jabelAddOpens = listOf(
     "--add-opens=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED",
     "--add-opens=jdk.compiler/com.sun.tools.javac.code=ALL-UNNAMED",
@@ -109,17 +107,6 @@ val jabelAddOpens = listOf(
     "--add-opens=jdk.compiler/com.sun.tools.javac.processing=ALL-UNNAMED",
     "--add-opens=jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED"
 )
-
-// Shared with the example build (subprojects read it via rootProject.extra).
-extra["jabelAddOpens"] = jabelAddOpens
-
-buildConfig {
-    packageName("net.morphismmc.jabel")
-    buildConfigField(
-            "java.util.List<String>",
-            "REQUIRED_ADD_OPENS",
-            jabelAddOpens.joinToString(", ", "java.util.List.of(", ")") { "\"$it\"" })
-}
 
 tasks.shadowJar {
     archiveClassifier.set("")
@@ -148,10 +135,17 @@ tasks.assemble {
 val jabelShadedPlugin = configurations.create("jabelShadedPlugin") {
     isCanBeConsumed = true
     isCanBeResolved = false
-}
-
-artifacts {
-    add(jabelShadedPlugin.name, tasks.shadowJar)
+    attributes {
+        attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category.LIBRARY))
+        attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_RUNTIME))
+        attribute(Bundling.BUNDLING_ATTRIBUTE, objects.named(Bundling.SHADOWED))
+        attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements.JAR))
+        attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, 17)
+    }
+    outgoing {
+        capability("${project.group}:jabel-shaded-plugin:${project.version}")
+        artifact(tasks.shadowJar)
+    }
 }
 
 val prepareEmptyProcDir = tasks.register("prepareEmptyProcDir") {
@@ -216,58 +210,75 @@ tasks.check {
     dependsOn(testJdk17, testJdk21)
 }
 
-publishing {
-    publications {
-        create<MavenPublication>("mavenJava") {
-            artifactId = "jabel"
-            artifact(tasks.shadowJar)
-            artifact(tasks.named("sourcesJar"))
-            artifact(tasks.named("javadocJar"))
-            pom {
-                val defaultDesc = "Jabel - use modern Java 9-25 syntax when targeting Java 8."
-                name.set(project.description ?: defaultDesc)
-                description.set(defaultDesc)
-                url.set("https://github.com/morphismx/jabel")
-                licenses {
-                    license {
-                        name.set("Apache License, Version 2.0")
-                        url.set("https://www.apache.org/licenses/LICENSE-2.0.txt")
-                        distribution.set("repo")
-                    }
-                }
-                scm {
-                    url.set("https://github.com/morphismx/jabel/")
-                    connection.set("scm:git:git://github.com/morphismx/jabel.git")
-                    developerConnection.set("scm:git:ssh://git@github.com/morphismx/jabel.git")
-                }
-                developers {
-                    developer {
-                        id.set("morphismx")
-                        name.set("MorphismX")
-                    }
-                }
+// Uses the base variant so the default java-library thin JAR & transitive
+// dependencies are not auto-published; Jabel ships a single self-contained
+// shaded JAR with zero runtime dependencies in its POM.
+mavenPublishing {
+    coordinates(group.toString(), "jabel", version.toString())
+
+    // Publishes via Sonatype Central Portal (credentials via ORG_GRADLE_PROJECT_mavenCentralUsername/Password).
+    // Use `publishToMavenCentral` to stage/validate, or `publishAndReleaseToMavenCentral` to auto-release.
+    publishToMavenCentral()
+
+    // Activate GPG signing when credentials are supplied (e.g. ORG_GRADLE_PROJECT_signingInMemoryKey* in CI),
+    // while keeping local `publishToMavenLocal` builds working without keys.
+    val hasSigningCredentials = listOf(
+        "signingInMemoryKey",
+        "signing.keyId",
+        "signing.secretKeyRingFile",
+        "signing.gnupg.keyName",
+    ).any { providers.gradleProperty(it).orNull?.isNotBlank() == true }
+    if (hasSigningCredentials) {
+        signAllPublications()
+    }
+
+    pom {
+        name.set("Jabel")
+        description.set(project.description)
+        url.set("https://github.com/morphismx/jabel")
+        licenses {
+            license {
+                name.set("Apache License, Version 2.0")
+                url.set("https://www.apache.org/licenses/LICENSE-2.0.txt")
+                distribution.set("repo")
+            }
+        }
+        scm {
+            url.set("https://github.com/morphismx/jabel/")
+            connection.set("scm:git:git://github.com/morphismx/jabel.git")
+            developerConnection.set("scm:git:ssh://git@github.com/morphismx/jabel.git")
+        }
+        developers {
+            developer {
+                id.set("morphismx")
+                name.set("MorphismX")
+                url.set("https://github.com/morphismx")
             }
         }
     }
+}
 
-    repositories {
-        maven {
-            name = "morphismmc"
-            url = uri(
-                providers.environmentVariable("GRADLE_PUBLISH_REPO_URL")
-                    .orElse(providers.gradleProperty("jabel.publish.url"))
-                    .orElse("https://repo.morphismmc.net/releases")
-                    .get()
-            )
-            credentials {
-                username = providers.environmentVariable("GRADLE_PUBLISH_MAVEN_USER")
-                    .orElse(providers.gradleProperty("jabel.publish.user"))
-                    .orElse("ci-deploy")
-                    .get()
-                password = providers.environmentVariable("CI_DEPLOY_TOKEN")
-                    .orElse(providers.environmentVariable("GRADLE_PUBLISH_MAVEN_PASSWORD"))
-                    .orElse(providers.gradleProperty("jabel.publish.password"))
-                    .orNull
+publishing {
+    publications {
+        create<MavenPublication>("mavenJava") {
+            artifact(tasks.shadowJar)
+            artifact(tasks.named("sourcesJar"))
+            artifact(tasks.named("javadocJar"))
+        }
+    }
+
+    val morphismmcMavenUrl = providers.environmentVariable("MORPHISMMC_MAVEN_URL").orNull?.trim().orEmpty()
+    val morphismmcMavenName = providers.environmentVariable("MORPHISMMC_MAVEN_NAME").orNull?.trim().orEmpty()
+    val morphismmcMavenToken = providers.environmentVariable("MORPHISMMC_MAVEN_TOKEN").orNull?.trim().orEmpty()
+    if (morphismmcMavenUrl.isNotEmpty() && morphismmcMavenName.isNotEmpty() && morphismmcMavenToken.isNotEmpty()) {
+        repositories {
+            maven {
+                name = "MorphismMC"
+                url = uri(morphismmcMavenUrl)
+                credentials {
+                    username = morphismmcMavenName
+                    password = morphismmcMavenToken
+                }
             }
         }
     }

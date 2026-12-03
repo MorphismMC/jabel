@@ -12,28 +12,23 @@ body:
     attributes:
       label: Description
       description: What happened, and what did you expect to happen?
+      placeholder: "Describe the issue, including expected vs. actual behavior if there is no error or stacktrace."
     validations:
       required: true
-  - type: dropdown
+  - type: input
     id: build-jdk
     attributes:
       label: Build JDK
-      description: Which JDK is running javac / Gradle / Maven?
-      options:
-        - JDK 17
-        - JDK 21
-        - JDK 25
-        - Other (specify below)
+      description: Exact JDK distribution and version running javac / Gradle / Maven (`javac -version`).
+      placeholder: "e.g., Temurin 25.0.1 / OpenJDK 21.0.6"
     validations:
       required: true
   - type: input
     id: runtime-jre
     attributes:
       label: Target Runtime JRE
-      description: Which Java 8 (or newer) JRE runs the compiled bytecode?
+      description: If the issue occurs at runtime or during bytecode verification, which JRE runs the compiled bytecode? Leave blank for compile-time issues.
       placeholder: "e.g., Temurin 8u432 / HotSpot 1.8.0_402"
-    validations:
-      required: true
   - type: dropdown
     id: build-tool
     attributes:
@@ -56,24 +51,30 @@ body:
     id: reproducer
     attributes:
       label: Minimal Reproducible Example
-      description: Java source snippet (and build configuration if relevant) that triggers the issue.
+      description: Minimal Java source snippet that triggers the issue.
       render: java
     validations:
       required: true
   - type: textarea
+    id: build-config
+    attributes:
+      label: Build Configuration & Compiler Options
+      description: Optional. Share relevant `build.gradle(.kts)` / `pom.xml` / `javac` flags (e.g., `-Xplugin:jabel` options, explicit `--add-opens` / `fork`, other annotation processors such as Lombok or MapStruct, build tool version, OS).
+      placeholder: "e.g., Gradle 8.12 on Linux, -Xplugin:jabel keep-sealed-metadata, Lombok, or a relevant build snippet"
+  - type: textarea
     id: logs
     attributes:
       label: Compiler Error / Runtime Stacktrace / javap Output
-      description: Paste any compiler diagnostics, VerifyError / NoSuchMethodError, or `javap -v` output.
-      render: shell
-    validations:
-      required: true
+      description: Optional. Paste any compiler diagnostics, VerifyError / NoSuchMethodError, `javap -v` output, or `-Xplugin:jabel debug` output.
+      render: text
   - type: checkboxes
     id: checks
     attributes:
       label: Pre-submission Checklist
       options:
-        - label: I tested with the latest Jabel release.
+        - label: I searched existing issues to avoid duplicates.
           required: true
-        - label: I verified that any standard library APIs used in the reproducer exist in Java 8.
+        - label: I tested with the latest Jabel release (or current `main` branch).
+          required: true
+        - label: I verified that any standard library APIs used in the reproducer exist in Java 8 (Jabel lowers syntax only, not Java 9+ stdlib APIs).
           required: true

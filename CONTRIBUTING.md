@@ -20,7 +20,7 @@ This runs:
 - Main compilation with Error Prone + NullAway
 - `ArchitectureBoundaryTest` (bytecode & constant-pool isolation audit)
 - Compiler contract tests across **JDK 17, JDK 21, and JDK 25** (`testJdkMatrix`)
-- End-to-end `:example` compilation on JDK 25 → strict `v52` bytecode audit → execution on a real **Java 8** HotSpot runtime
+- End-to-end `:integration-tests` compilation on JDK 25 → strict `v52` bytecode audit → execution on a real **Java 8** HotSpot runtime
 
 Useful targeted commands:
 
@@ -28,7 +28,7 @@ Useful targeted commands:
 ./gradlew spotlessApply                 # format Java sources (run after editing code)
 ./gradlew test                            # contract tests on JDK 25
 ./gradlew testJdkMatrix                   # contract tests on JDK 17, 21, and 25
-./gradlew :example:check                  # Java 8 runtime tests + static v52 audit
+./gradlew :integration-tests:check        # Java 8 runtime tests + v52 compliance checks
 ```
 
 ## Code Style & Architecture Rules

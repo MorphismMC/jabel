@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
-# Verifies release artifacts, deploys to Maven, attaches assets, and publishes the GitHub Release.
+# Verifies release artifacts, deploys to MorphismMC Maven & Maven Central, attaches assets, and publishes the GitHub Release.
 set -euo pipefail
 
-REPO_URL="https://repo.morphismmc.net/releases"
-MAVEN_USER="ci-deploy"
+CENTRAL_REPO_URL="https://repo1.maven.org/maven2"
+
+if [ -z "${ORG_GRADLE_PROJECT_signingInMemoryKeyId:-}" ]; then
+  unset ORG_GRADLE_PROJECT_signingInMemoryKeyId
+fi
+if [ -z "${ORG_GRADLE_PROJECT_signingInMemoryKeyPassword:-}" ]; then
+  unset ORG_GRADLE_PROJECT_signingInMemoryKeyPassword
+fi
 
 read_prop_version() {
   sed -n 's/^jabel\.version=//p' gradle.properties | tr -d '[:space:]'
@@ -79,19 +85,21 @@ if [ "$dry_run" = "true" ]; then
   exit 0
 fi
 
-if [ -z "${CI_DEPLOY_TOKEN:-}" ]; then
-  echo "::error::Missing CI_DEPLOY_TOKEN secret" >&2
-  return 1 2>/dev/null || exit 1
+repo_url="${MORPHISMMC_MAVEN_URL:-}"
+repo_url="${repo_url%/}"
+if [ -z "$repo_url" ] || [ -z "${MORPHISMMC_MAVEN_NAME:-}" ] || [ -z "${MORPHISMMC_MAVEN_TOKEN:-}" ]; then
+  echo "::error::Missing MORPHISMMC_MAVEN_URL, MORPHISMMC_MAVEN_NAME, or MORPHISMMC_MAVEN_TOKEN" >&2
+  exit 1
 fi
 
-pom_url="${REPO_URL}/net/morphismmc/jabel/${version}/jabel-${version}.pom"
-code=$(curl -sS -o /dev/null -w '%{http_code}' -u "${MAVEN_USER}:${CI_DEPLOY_TOKEN}" "$pom_url")
+pom_url="${repo_url}/net/morphismmc/jabel/${version}/jabel-${version}.pom"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -u "${MORPHISMMC_MAVEN_NAME}:${MORPHISMMC_MAVEN_TOKEN}" "$pom_url")
 if [ "$code" = "200" ]; then
-  echo "POM already exists at ${pom_url} — skipping deploy."
+  echo "POM already exists at ${pom_url} — skipping MorphismMC Maven deploy."
 elif [ "$code" = "404" ]; then
-  ./gradlew --no-daemon -Pjabel.version="$version" publish
+  ./gradlew --no-daemon -Pjabel.version="$version" publishAllPublicationsToMorphismMCRepository
   for i in 1 2 3 4 5 6; do
-    code=$(curl -sS -o /dev/null -w '%{http_code}' -u "${MAVEN_USER}:${CI_DEPLOY_TOKEN}" "$pom_url" || true)
+    code=$(curl -sS -o /dev/null -w '%{http_code}' -u "${MORPHISMMC_MAVEN_NAME}:${MORPHISMMC_MAVEN_TOKEN}" "$pom_url" || true)
     [ "$code" = "200" ] && break
     if [ "$i" = "6" ]; then
       echo "::error::POM unreachable after publish (HTTP ${code}): ${pom_url}" >&2
@@ -101,6 +109,25 @@ elif [ "$code" = "404" ]; then
   done
 else
   echo "::error::Unexpected HTTP ${code} probing ${pom_url}" >&2
+  exit 1
+fi
+
+central_pom_url="${CENTRAL_REPO_URL}/net/morphismmc/jabel/${version}/jabel-${version}.pom"
+central_code=$(curl -sS -o /dev/null -w '%{http_code}' "$central_pom_url")
+if [ "$central_code" = "200" ]; then
+  echo "POM already exists at ${central_pom_url} — skipping Maven Central deploy."
+elif [ "$central_code" = "404" ]; then
+  if [ -z "${ORG_GRADLE_PROJECT_mavenCentralUsername:-}" ] || [ -z "${ORG_GRADLE_PROJECT_mavenCentralPassword:-}" ]; then
+    echo "::error::Missing MAVEN_CENTRAL_USERNAME or MAVEN_CENTRAL_PASSWORD secret" >&2
+    exit 1
+  fi
+  if [ -z "${ORG_GRADLE_PROJECT_signingInMemoryKey:-}" ]; then
+    echo "::error::Missing SIGNING_IN_MEMORY_KEY secret (required for Maven Central)" >&2
+    exit 1
+  fi
+  ./gradlew --no-daemon -Pjabel.version="$version" publishAndReleaseToMavenCentral
+else
+  echo "::error::Unexpected HTTP ${central_code} probing ${central_pom_url}" >&2
   exit 1
 fi
 
@@ -134,7 +161,8 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   {
     echo "## Release Published: ${tag}"
     echo ""
-    echo "- **Maven**: \`net.morphismmc:jabel:${version}\` ([MorphismMC Releases](${REPO_URL}))"
+    echo "- **Maven Central**: \`net.morphismmc:jabel:${version}\` ([Central Portal](https://central.sonatype.com/artifact/net.morphismmc/jabel/${version}))"
+    echo "- **MorphismMC Maven**: \`net.morphismmc:jabel:${version}\` ([MorphismMC Releases](${repo_url}))"
     echo "- **GitHub Release**: [${tag}](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${tag})"
     echo ""
     cat release-notes/RELEASE_NOTES.md

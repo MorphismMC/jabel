@@ -3,6 +3,10 @@ description: Propose support for a modern Java syntax feature, JEP, or plugin op
 title: "[Feature]: "
 labels: ["enhancement"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for proposing a feature! Please share a concrete syntax or configuration example and explain why it's useful. See [Supported Syntax](https://github.com/morphismx/jabel/blob/main/README.md#supported-syntax) for what Jabel currently supports.
   - type: textarea
     id: summary
     attributes:
@@ -14,15 +18,26 @@ body:
     id: jep
     attributes:
       label: Java Version & JEP (if applicable)
-      placeholder: "e.g., Java 25 / JEP 513"
+      placeholder: "e.g., Java 25 / JEP 511 (Module Import Declarations)"
   - type: textarea
     id: example
     attributes:
       label: Syntax / Usage Example
-      description: Show how the syntax or option would look in practice.
-      render: java
+      description: Show how the syntax or plugin option would look in practice (use fenced code blocks if helpful).
+      placeholder: "Paste a Java syntax snippet or Gradle / Maven / javac option example."
   - type: textarea
     id: notes
     attributes:
       label: Lowering & --release 8 Notes
-      description: Any thoughts on how it should lower to Java 8 bytecode or interact with --release 8 API boundaries.
+      description: Any thoughts on how it should lower to Java 8 bytecode or interact with `--release 8` API boundaries.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Pre-submission Checklist
+      options:
+        - label: I searched existing issues to avoid duplicates.
+          required: true
+        - label: I checked the Supported Syntax table to confirm this is not already supported.
+          required: true
+        - label: I understand Jabel lowers language syntax with zero runtime dependencies and does not polyfill Java 9+ standard library APIs (such as `List.of()` or `String.isBlank()`).
+          required: true

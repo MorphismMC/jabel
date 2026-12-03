@@ -49,6 +49,12 @@ final class SwitchPatternFeature implements LanguageFeature {
             "java.lang.invoke.TypeDescriptor$OfField",
             "java.lang.invoke.TypeDescriptor$OfMethod");
 
+    private static final Set<String> PHANTOM_INNER_CLASSES = Set.of(
+            "java/lang/Enum$EnumDesc",
+            "java/lang/constant/DirectMethodHandleDesc$Kind",
+            "java/lang/invoke/TypeDescriptor$OfField",
+            "java/lang/invoke/TypeDescriptor$OfMethod");
+
     @Override
     public Set<String> featureNames() {
         return FEATURES;
@@ -89,6 +95,14 @@ final class SwitchPatternFeature implements LanguageFeature {
             super(Opcodes.ASM9, delegate);
             this.thisClass = thisClass;
             this.isInterface = isInterface;
+        }
+
+        @Override
+        public void visitInnerClass(String name, String outerName, String innerName, int access) {
+            if (PHANTOM_INNER_CLASSES.contains(name)) {
+                return;
+            }
+            super.visitInnerClass(name, outerName, innerName, access);
         }
 
         @Override

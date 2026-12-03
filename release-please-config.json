@@ -24,8 +24,7 @@
       ],
       "extra-files": [
         { "type": "generic", "path": "gradle.properties" },
-        { "type": "generic", "path": "README.md" },
-        { "type": "generic", "path": "docs/configuration.md" }
+        { "type": "generic", "path": "README.md" }
       ]
     }
   }

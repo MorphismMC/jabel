@@ -1,17 +1,16 @@
 [versions]
 asm = "9.11.1"
 junit5 = "5.11.4"
-junit4 = "4.13.2"
 shadow = "9.6.1"
 reflect = "1.6.4"
 spotless = "8.12.0"
 openjavaformat = "21.1.2"
-buildconfig = "6.1.2"
 errorprone-plugin = "5.2.0"
 errorprone = "2.53.0"
 nullaway = "0.14.4"
 jspecify = "1.0.1"
 jetbrains-annotations = "26.1.0"
+vanniktech-maven-publish = "0.37.0"
 
 [libraries]
 asm = { module = "org.ow2.asm:asm", version.ref = "asm" }
@@ -19,7 +18,6 @@ asm-commons = { module = "org.ow2.asm:asm-commons", version.ref = "asm" }
 junit-bom = { module = "org.junit:junit-bom", version.ref = "junit5" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
-junit4 = { module = "junit:junit", version.ref = "junit4" }
 reflect = { module = "net.lenni0451:Reflect", version.ref = "reflect" }
 error-prone-core = { module = "com.google.errorprone:error_prone_core", version.ref = "errorprone" }
 nullaway = { module = "com.uber.nullaway:nullaway", version.ref = "nullaway" }
@@ -30,5 +28,5 @@ jetbrains-annotations = { module = "org.jetbrains:annotations", version.ref = "j
 shadow = { id = "com.gradleup.shadow", version.ref = "shadow" }
 spotless = { id = "com.diffplug.spotless", version.ref = "spotless" }
 openjavaformat = { id = "dev.openjavaformat.java-format", version.ref = "openjavaformat" }
-buildconfig = { id = "com.github.gmazzo.buildconfig", version.ref = "buildconfig" }
 errorprone = { id = "net.ltgt.errorprone", version.ref = "errorprone-plugin" }
+vanniktech-maven-publish = { id = "com.vanniktech.maven.publish.base", version.ref = "vanniktech-maven-publish" }
