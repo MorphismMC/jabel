@@ -3,9 +3,12 @@ package net.morphismmc.jabel.javac;
 import com.sun.source.util.JavacTask;
 import java.lang.reflect.*;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import javax.tools.JavaFileManager;
 import net.lenni0451.reflect.Modules;
+import net.morphismmc.jabel.log.JabelLogger;
+import net.morphismmc.jabel.log.LogLevel;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -33,10 +36,12 @@ final class JavacInternals {
             return new Bindings(contextClass);
         }
     };
+    private static final Set<String> OPENED_MODULES = ConcurrentHashMap.newKeySet();
 
     private final JavacTask task;
     private final Object rawContext;
     private final Bindings bindings;
+    private volatile @Nullable Object cachedLog;
 
     private JavacInternals(JavacTask task, Object rawContext, Bindings bindings) {
         this.task = task;
@@ -75,7 +80,7 @@ final class JavacInternals {
                 cause);
     }
 
-    static <T extends AccessibleObject & Member> T open(T member) {
+    private static <T extends AccessibleObject & Member> T open(T member) {
         try {
             member.setAccessible(true);
             return member;
@@ -90,6 +95,7 @@ final class JavacInternals {
                     } catch (InaccessibleObjectException stillClosed) {
                         try {
                             Modules.openEntireModule(owner);
+                            OPENED_MODULES.add(module.getName());
                         } catch (Throwable t) {
                             first.addSuppressed(t);
                             throw missingOpensException(first);
@@ -106,7 +112,11 @@ final class JavacInternals {
         }
     }
 
-    static void forEachJavacField(Object target, Consumer<Field> consumer) {
+    static Set<String> openedModules() {
+        return Set.copyOf(OPENED_MODULES);
+    }
+
+    private static void forEachJavacField(Object target, Consumer<Field> consumer) {
         for (Class<?> cls = target.getClass(); cls != null && cls != Object.class; cls = cls.getSuperclass()) {
             if (cls.getName().startsWith(JAVAC_PREFIX)) {
                 for (Field f : cls.getDeclaredFields()) {
@@ -127,7 +137,7 @@ final class JavacInternals {
         return cls;
     }
 
-    static Field requireField(Class<?> owner, String name) throws NoSuchFieldException {
+    private static Field requireField(Class<?> owner, String name) throws NoSuchFieldException {
         Field f = findField(owner, name);
         if (f == null) {
             throw new NoSuchFieldException(owner.getName() + "." + name);
@@ -135,7 +145,7 @@ final class JavacInternals {
         return open(f);
     }
 
-    static @Nullable Field findField(Class<?> owner, String name) {
+    private static @Nullable Field findField(Class<?> owner, String name) {
         for (Class<?> cls = owner; cls != null && cls != Object.class; cls = cls.getSuperclass()) {
             try {
                 return cls.getDeclaredField(name);
@@ -146,7 +156,7 @@ final class JavacInternals {
         return null;
     }
 
-    static Method requireMethod(Class<?> owner, String name, Class<?>... params) throws NoSuchMethodException {
+    private static Method requireMethod(Class<?> owner, String name, Class<?>... params) throws NoSuchMethodException {
         for (Class<?> cls = owner; cls != null && cls != Object.class; cls = cls.getSuperclass()) {
             try {
                 return open(cls.getDeclaredMethod(name, params));
@@ -157,7 +167,7 @@ final class JavacInternals {
         throw new NoSuchMethodException(owner.getName() + "." + name);
     }
 
-    static @Nullable Object getField(Field f, @Nullable Object target) {
+    private static @Nullable Object getField(Field f, @Nullable Object target) {
         try {
             return f.get(target);
         } catch (IllegalAccessException e) {
@@ -165,7 +175,7 @@ final class JavacInternals {
         }
     }
 
-    static void setField(Field f, @Nullable Object target, @Nullable Object value) {
+    private static void setField(Field f, @Nullable Object target, @Nullable Object value) {
         try {
             f.set(target, value);
         } catch (IllegalAccessException e) {
@@ -173,7 +183,7 @@ final class JavacInternals {
         }
     }
 
-    static @Nullable Object invoke(Method m, @Nullable Object target, @Nullable Object... args) {
+    private static @Nullable Object invoke(Method m, @Nullable Object target, @Nullable Object... args) {
         try {
             return m.invoke(target, args);
         } catch (IllegalAccessException e) {
@@ -190,7 +200,7 @@ final class JavacInternals {
         }
     }
 
-    static Object newInstance(Constructor<?> ctor, @Nullable Object... args) {
+    private static Object newInstance(Constructor<?> ctor, @Nullable Object... args) {
         try {
             return ctor.newInstance(args);
         } catch (ReflectiveOperationException e) {
@@ -217,7 +227,7 @@ final class JavacInternals {
         return res;
     }
 
-    static Map<String, Enum<?>> enumMap(Class<?> enumClass) {
+    private static Map<String, Enum<?>> enumMap(Class<?> enumClass) {
         Map<String, Enum<?>> map = new HashMap<>();
         for (Enum<?> e : enumValues(enumClass)) {
             map.put(e.name(), e);
@@ -235,10 +245,6 @@ final class JavacInternals {
         } catch (ReflectiveOperationException | LinkageError e) {
             return null;
         }
-    }
-
-    Class<?> contextClass() {
-        return bindings.contextClass;
     }
 
     Map<String, FeatureHandle> features() {
@@ -262,54 +268,234 @@ final class JavacInternals {
         }
     }
 
+    JabelLogger.Sink createLogSink() {
+        return (level, message) -> {
+            switch (level) {
+                case ERROR -> error(message);
+                case WARN -> warn(message);
+                case INFO, DEBUG, TRACE -> note(message);
+                case OFF -> {}
+            }
+        };
+    }
+
     @SuppressWarnings("EmptyCatch")
     // best-effort diagnostic emission across javac builds
-    void warn(String message) {
+    private void error(String message) {
         if (message.isEmpty()) {
             return;
         }
+        LogBindings log = bindings.log;
+        if (log == null || log.errorCtor == null || log.logError == null) {
+            return;
+        }
         try {
-            Class<?> logCls = loadClass("com.sun.tools.javac.util.Log");
-            Object logObj = logInstance(logCls);
+            Object logObj = logInstance(log);
             if (logObj == null) {
                 return;
             }
-            Class<?> warnCls = loadClass("com.sun.tools.javac.util.JCDiagnostic$Warning");
-            Constructor<?> ctor = open(warnCls.getDeclaredConstructor(String.class, String.class, Object[].class));
-            Method logWarning = requireMethod(logCls, "warning", warnCls);
-            Object diag = newInstance(ctor, "compiler", "proc.messager", new Object[] {message});
-            invoke(logWarning, logObj, diag);
+            Object diag = newInstance(log.errorCtor, "compiler", "proc.messager", new Object[] {message});
+            invoke(log.logError, logObj, diag);
         } catch (MissingOpensException e) {
             throw e;
-        } catch (ReflectiveOperationException | LinkageError | RuntimeException ignored) {
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    @SuppressWarnings("EmptyCatch")
+    // best-effort diagnostic emission across javac builds
+    private void warn(String message) {
+        if (message.isEmpty()) {
+            return;
+        }
+        LogBindings log = bindings.log;
+        if (log == null || log.warningCtor == null || log.logWarning == null) {
+            return;
+        }
+        try {
+            Object logObj = logInstance(log);
+            if (logObj == null) {
+                return;
+            }
+            Object diag = newInstance(log.warningCtor, "compiler", "proc.messager", new Object[] {message});
+            invoke(log.logWarning, logObj, diag);
+        } catch (MissingOpensException e) {
+            throw e;
+        } catch (RuntimeException ignored) {
         }
     }
 
     @SuppressWarnings("EmptyCatch")
     // best-effort notice emission across javac builds
-    void note(String message) {
+    private void note(String message) {
+        if (message.isEmpty()) {
+            return;
+        }
+        LogBindings log = bindings.log;
+        if (log == null || log.noticeKind == null || log.printRawLines == null) {
+            return;
+        }
         try {
-            Class<?> logCls = loadClass("com.sun.tools.javac.util.Log");
-            Object logObj = logInstance(logCls);
+            Object logObj = logInstance(log);
             if (logObj == null) {
                 return;
             }
-            Class<?> kindCls = loadClass("com.sun.tools.javac.util.Log$WriterKind");
-            Object notice = requireField(kindCls, "NOTICE").get(null);
-            Method printLines = requireMethod(logCls, "printRawLines", kindCls, Object[].class);
-            invoke(printLines, logObj, notice, new Object[] {message});
+            invoke(log.printRawLines, logObj, log.noticeKind, message);
+            if (log.flushKind != null) {
+                invoke(log.flushKind, logObj, log.noticeKind);
+            }
         } catch (MissingOpensException e) {
             throw e;
-        } catch (ReflectiveOperationException | LinkageError | RuntimeException ignored) {
+        } catch (RuntimeException ignored) {
         }
     }
 
-    private @Nullable Object logInstance(Class<?> logCls) throws ReflectiveOperationException {
-        Method instance = open(logCls.getMethod("instance", bindings.contextClass));
-        return invoke(instance, null, rawContext);
+    private @Nullable Object logInstance(LogBindings log) {
+        Object instance = cachedLog;
+        if (instance == null) {
+            instance = invoke(log.logInstance, null, rawContext);
+            cachedLog = instance;
+        }
+        return instance;
     }
 
-    List<Object> liveComponents() {
+    void patchCachedBooleanFlags(Map<String, Boolean> flagValues, JabelLogger logger) {
+        if (flagValues.isEmpty()) {
+            return;
+        }
+        boolean debugEnabled = logger.isEnabled(LogLevel.DEBUG);
+        List<String> patchedFlags = debugEnabled ? new ArrayList<>() : List.of();
+        for (Object component : liveComponents()) {
+            forEachJavacField(component, f -> {
+                if (f.getType() == boolean.class) {
+                    Boolean val = flagValues.get(f.getName());
+                    if (val != null) {
+                        setField(open(f), component, val);
+                        if (debugEnabled) {
+                            patchedFlags.add(component.getClass().getSimpleName() + "." + f.getName() + "=" + val);
+                        }
+                    }
+                }
+            });
+        }
+        if (debugEnabled && !patchedFlags.isEmpty()) {
+            logger.debug("Patched {} cached javac flag(s): [{}]", patchedFlags.size(), String.join(", ", patchedFlags));
+        }
+    }
+
+    @SuppressWarnings("EnumOrdinal") // Target enum ordinals define javac's version ordering
+    void hookTransPatternsMinTarget(String minTargetName, JabelLogger logger) {
+        try {
+            TransPatternsBindings tp = bindings.transPatterns();
+            Enum<?> minConst = tp.targets().get(minTargetName);
+            if (minConst == null) {
+                logger.warn(
+                        "Jabel could not raise TransPatterns target ({} missing) on this javac build;"
+                                + " primitive pattern switches may fail under --release 8",
+                        minTargetName);
+                return;
+            }
+            Enum<?> def = tp.defaultTarget();
+            Enum<?> chosen = def != null
+                            && def.getDeclaringClass() == minConst.getDeclaringClass()
+                            && def.ordinal() >= minConst.ordinal()
+                    ? def
+                    : minConst;
+            hookSingleton(tp.transPatternsClass(), tp.transPatternsKey(), tp.ctor(), instance -> {
+                setField(tp.targetField(), instance, chosen);
+                logger.trace("Patched TransPatterns.target = {}", chosen);
+            });
+            logger.debug("Installed TransPatterns.target hook (minTarget={})", chosen);
+        } catch (MissingOpensException e) {
+            throw e;
+        } catch (ReflectiveOperationException | LinkageError e) {
+            logger.warn(
+                    "Jabel could not raise TransPatterns target on this javac build;"
+                            + " primitive pattern switches may fail under --release 8",
+                    e);
+        }
+    }
+
+    void hookNoModuleExports(Collection<String> packages, JabelLogger logger) {
+        try {
+            SymtabBindings sym = bindings.symtab();
+            hookSingleton(
+                    sym.symtabClass(),
+                    sym.symtabKey(),
+                    sym.ctor(),
+                    symtab -> exportIfNoModule(sym, symtab, packages, logger));
+            logger.debug(
+                    "Installed Symtab.noModule implicit java.base export hook ({} candidate package(s))",
+                    packages.size());
+        } catch (MissingOpensException e) {
+            throw e;
+        } catch (ReflectiveOperationException | LinkageError e) {
+            logger.warn(
+                    "Jabel could not patch implicit java.base exports on this javac build;"
+                            + " compact source files may require explicit imports",
+                    e);
+        }
+    }
+
+    @SuppressWarnings({"ReferenceEquality", "unchecked", "EmptyCatch"})
+    private static void exportIfNoModule(
+            SymtabBindings sym, Object symtab, Collection<String> packages, JabelLogger logger) {
+        try {
+            Object jb = getField(sym.javaBase(), symtab);
+            Object nm = getField(sym.noModule(), symtab);
+            Object namesObj = getField(sym.names(), symtab);
+            if (jb == null || jb != nm || namesObj == null) {
+                return;
+            }
+            Map<Object, Object> modMap = (Map<Object, Object>) getField(sym.modules(), symtab);
+            Object nmName = getField(sym.modName(), nm);
+            if (modMap != null && nmName != null) {
+                modMap.putIfAbsent(nmName, nm);
+            }
+            Set<Object> existingReads = (Set<Object>) getField(sym.readModules(), nm);
+            Set<Object> mutableReads = existingReads == null ? new HashSet<>() : new HashSet<>(existingReads);
+            mutableReads.add(nm);
+            setField(sym.readModules(), nm, mutableReads);
+
+            if (getField(sym.requires(), nm) == null) {
+                setField(sym.requires(), nm, Objects.requireNonNull(invoke(sym.listNil(), null)));
+            }
+
+            List<Object> directives = new ArrayList<>(packages.size());
+            for (String pkg : packages) {
+                try {
+                    Object pkgSym =
+                            invoke(sym.enterPackage(), symtab, nm, invoke(sym.namesFromString(), namesObj, pkg));
+                    if (pkgSym == null) {
+                        continue;
+                    }
+                    try {
+                        invoke(sym.pkgComplete(), pkgSym);
+                    } catch (MissingOpensException e) {
+                        throw e;
+                    } catch (RuntimeException ignored) {
+                    }
+                    if (Boolean.TRUE.equals(invoke(sym.pkgExists(), pkgSym))) {
+                        directives.add(newInstance(sym.exportsCtor(), pkgSym, null));
+                    }
+                } catch (MissingOpensException e) {
+                    throw e;
+                } catch (RuntimeException ignored) {
+                }
+            }
+            setField(sym.exports(), nm, invoke(sym.listFrom(), null, directives));
+            logger.debug("Exported {} java.base package(s) to Symtab.noModule", directives.size());
+        } catch (MissingOpensException e) {
+            throw e;
+        } catch (RuntimeException | LinkageError e) {
+            logger.warn(
+                    "Jabel could not patch implicit java.base exports on this javac build;"
+                            + " compact source files may require explicit imports",
+                    e);
+        }
+    }
+
+    private List<Object> liveComponents() {
         Map<Object, @Nullable Object> ht = bindings.ht(rawContext);
         List<Object> list = new ArrayList<>(ht.size());
         for (Object v : ht.values()) {
@@ -323,52 +509,43 @@ final class JavacInternals {
     }
 
     @SuppressWarnings("ReferenceEquality") // proxy == args[0] is standard Object.equals identity semantics
-    boolean hookSingleton(Class<?> cls, String keyField, Consumer<Object> patch) {
-        try {
-            Object key = Objects.requireNonNull(requireField(cls, keyField).get(null));
-            Constructor<?> ctor = open(cls.getDeclaredConstructor(bindings.contextClass));
-            Map<Object, @Nullable Object> ht = bindings.ht(rawContext);
-            Object existing = ht.get(key);
-            if (cls.isInstance(existing)) {
-                patch.accept(existing);
-                return true;
-            }
-            Object prev = bindings.factoryInterface.isInstance(existing) ? existing : null;
-            ClassLoader loader = bindings.loader();
-            if (loader == null) {
-                loader = JavacInternals.class.getClassLoader();
-            }
-            Object proxy =
-                    Proxy.newProxyInstance(loader, new Class<?>[] {bindings.factoryInterface}, (p, method, args) -> {
-                        String name = method.getName();
-                        if ("make".equals(name) && args != null && args.length == 1) {
-                            Object instance = prev != null
-                                    ? invoke(bindings.factoryMake, prev, args[0])
-                                    : newInstance(ctor, args[0]);
-                            if (instance != null) {
-                                patch.accept(instance);
-                            }
-                            return instance;
-                        }
-                        if ("equals".equals(name) && args != null && args.length == 1) {
-                            return p == args[0];
-                        }
-                        if ("hashCode".equals(name)) {
-                            return System.identityHashCode(p);
-                        }
-                        if ("toString".equals(name)) {
-                            return "JabelContextFactoryProxy";
-                        }
-                        throw new UnsupportedOperationException("Unexpected method: " + method);
-                    });
-            ht.put(key, proxy);
-            return true;
-        } catch (ReflectiveOperationException | LinkageError e) {
-            return false;
+    private void hookSingleton(Class<?> cls, Object key, Constructor<?> ctor, Consumer<Object> patch) {
+        Map<Object, @Nullable Object> ht = bindings.ht(rawContext);
+        Object existing = ht.get(key);
+        if (cls.isInstance(existing)) {
+            patch.accept(existing);
+            return;
         }
+        Object prev = bindings.factoryInterface.isInstance(existing) ? existing : null;
+        ClassLoader loader = bindings.loader();
+        if (loader == null) {
+            loader = JavacInternals.class.getClassLoader();
+        }
+        Object proxy = Proxy.newProxyInstance(loader, new Class<?>[] {bindings.factoryInterface}, (p, method, args) -> {
+            String name = method.getName();
+            if ("make".equals(name) && args != null && args.length == 1) {
+                Object instance =
+                        prev != null ? invoke(bindings.factoryMake, prev, args[0]) : newInstance(ctor, args[0]);
+                if (instance != null) {
+                    patch.accept(instance);
+                }
+                return instance;
+            }
+            if ("equals".equals(name) && args != null && args.length == 1) {
+                return p == args[0];
+            }
+            if ("hashCode".equals(name)) {
+                return System.identityHashCode(p);
+            }
+            if ("toString".equals(name)) {
+                return "JabelContextFactoryProxy";
+            }
+            throw new UnsupportedOperationException("Unexpected method: " + method);
+        });
+        ht.put(key, proxy);
     }
 
-    Class<?> loadClass(String name) throws ClassNotFoundException {
+    private Class<?> loadClass(String name) throws ClassNotFoundException {
         return Class.forName(name, true, bindings.loader());
     }
 
@@ -428,6 +605,9 @@ final class JavacInternals {
         final Field contextHt;
         final Method factoryMake;
         final Map<String, FeatureHandle> features;
+        final @Nullable LogBindings log;
+        private volatile @Nullable TransPatternsBindings transPatterns;
+        private volatile @Nullable SymtabBindings symtab;
 
         Bindings(Class<?> contextClass) {
             this.contextClass = contextClass;
@@ -439,6 +619,7 @@ final class JavacInternals {
                 this.contextHt = requireField(contextClass, "ht");
                 this.factoryMake = open(factoryInterface.getMethod("make", contextClass));
                 this.features = loadFeatures(loader);
+                this.log = LogBindings.tryLoad(contextClass, loader);
             } catch (ReflectiveOperationException e) {
                 throw new IllegalStateException("Failed to bind javac Context for " + contextClass.getName(), e);
             }
@@ -477,6 +658,180 @@ final class JavacInternals {
         @SuppressWarnings("unchecked")
         Map<Object, @Nullable Object> ht(Object rawContext) {
             return (Map<Object, @Nullable Object>) Objects.requireNonNull(getField(contextHt, rawContext));
+        }
+
+        TransPatternsBindings transPatterns() throws ReflectiveOperationException {
+            TransPatternsBindings cached = transPatterns;
+            if (cached == null) {
+                synchronized (this) {
+                    cached = transPatterns;
+                    if (cached == null) {
+                        cached = TransPatternsBindings.load(contextClass, loader());
+                        transPatterns = cached;
+                    }
+                }
+            }
+            return cached;
+        }
+
+        SymtabBindings symtab() throws ReflectiveOperationException {
+            SymtabBindings cached = symtab;
+            if (cached == null) {
+                synchronized (this) {
+                    cached = symtab;
+                    if (cached == null) {
+                        cached = SymtabBindings.load(contextClass, loader());
+                        symtab = cached;
+                    }
+                }
+            }
+            return cached;
+        }
+    }
+
+    private record TransPatternsBindings(
+            Map<String, Enum<?>> targets,
+            @Nullable Enum<?> defaultTarget,
+            Class<?> transPatternsClass,
+            Object transPatternsKey,
+            Constructor<?> ctor,
+            Field targetField) {
+
+        static TransPatternsBindings load(Class<?> contextClass, @Nullable ClassLoader loader)
+                throws ReflectiveOperationException {
+            Class<?> targetCls = Class.forName("com.sun.tools.javac.jvm.Target", true, loader);
+            Map<String, Enum<?>> targets = Collections.unmodifiableMap(enumMap(targetCls));
+            Field defField = findField(targetCls, "DEFAULT");
+            Object defRaw = defField != null ? open(defField).get(null) : null;
+            Enum<?> defaultTarget = defRaw instanceof Enum<?> e ? e : null;
+
+            Class<?> tpCls = Class.forName("com.sun.tools.javac.comp.TransPatterns", true, loader);
+            Object key = Objects.requireNonNull(
+                    requireField(tpCls, "transPatternsKey").get(null));
+            Constructor<?> ctor = open(tpCls.getDeclaredConstructor(contextClass));
+            Field targetField = requireField(tpCls, "target");
+            return new TransPatternsBindings(targets, defaultTarget, tpCls, key, ctor, targetField);
+        }
+    }
+
+    private record SymtabBindings(
+            Class<?> symtabClass,
+            Object symtabKey,
+            Constructor<?> ctor,
+            Field javaBase,
+            Field noModule,
+            Field names,
+            Field modules,
+            Field modName,
+            Field readModules,
+            Field requires,
+            Field exports,
+            Method listNil,
+            Method listFrom,
+            Method namesFromString,
+            Method enterPackage,
+            Method pkgComplete,
+            Method pkgExists,
+            Constructor<?> exportsCtor) {
+
+        static SymtabBindings load(Class<?> contextClass, @Nullable ClassLoader loader)
+                throws ReflectiveOperationException {
+            Class<?> symtabCls = Class.forName("com.sun.tools.javac.code.Symtab", true, loader);
+            Class<?> modSym = Class.forName("com.sun.tools.javac.code.Symbol$ModuleSymbol", true, loader);
+            Class<?> pkgSymCls = Class.forName("com.sun.tools.javac.code.Symbol$PackageSymbol", true, loader);
+            Class<?> nameCls = Class.forName("com.sun.tools.javac.util.Name", true, loader);
+            Class<?> namesCls = Class.forName("com.sun.tools.javac.util.Names", true, loader);
+            Class<?> listCls = Class.forName("com.sun.tools.javac.util.List", true, loader);
+            Class<?> dirCls = Class.forName("com.sun.tools.javac.code.Directive$ExportsDirective", true, loader);
+
+            Object key =
+                    Objects.requireNonNull(requireField(symtabCls, "symtabKey").get(null));
+            Constructor<?> ctor = open(symtabCls.getDeclaredConstructor(contextClass));
+            return new SymtabBindings(
+                    symtabCls,
+                    key,
+                    ctor,
+                    requireField(symtabCls, "java_base"),
+                    requireField(symtabCls, "noModule"),
+                    requireField(symtabCls, "names"),
+                    requireField(symtabCls, "modules"),
+                    requireField(modSym, "name"),
+                    requireField(modSym, "readModules"),
+                    requireField(modSym, "requires"),
+                    requireField(modSym, "exports"),
+                    requireMethod(listCls, "nil"),
+                    requireMethod(listCls, "from", Iterable.class),
+                    requireMethod(namesCls, "fromString", String.class),
+                    requireMethod(symtabCls, "enterPackage", modSym, nameCls),
+                    requireMethod(pkgSymCls, "complete"),
+                    requireMethod(pkgSymCls, "exists"),
+                    open(dirCls.getDeclaredConstructor(pkgSymCls, listCls)));
+        }
+    }
+
+    private record LogBindings(
+            Method logInstance,
+            @Nullable Constructor<?> errorCtor,
+            @Nullable Method logError,
+            @Nullable Constructor<?> warningCtor,
+            @Nullable Method logWarning,
+            @Nullable Object noticeKind,
+            @Nullable Method printRawLines,
+            @Nullable Method flushKind) {
+
+        @SuppressWarnings("EmptyCatch") // partial log bindings degrade gracefully across javac builds
+        static @Nullable LogBindings tryLoad(Class<?> contextClass, @Nullable ClassLoader loader) {
+            Class<?> logCls;
+            Method logInstance;
+            try {
+                logCls = Class.forName("com.sun.tools.javac.util.Log", true, loader);
+                logInstance = open(logCls.getMethod("instance", contextClass));
+            } catch (MissingOpensException e) {
+                throw e;
+            } catch (ReflectiveOperationException | LinkageError e) {
+                return null;
+            }
+
+            Constructor<?> errorCtor = null;
+            Method logError = null;
+            try {
+                Class<?> errorCls = Class.forName("com.sun.tools.javac.util.JCDiagnostic$Error", true, loader);
+                errorCtor = open(errorCls.getDeclaredConstructor(String.class, String.class, Object[].class));
+                logError = requireMethod(logCls, "error", errorCls);
+            } catch (MissingOpensException e) {
+                throw e;
+            } catch (ReflectiveOperationException | LinkageError ignored) {
+            }
+
+            Constructor<?> warningCtor = null;
+            Method logWarning = null;
+            try {
+                Class<?> warnCls = Class.forName("com.sun.tools.javac.util.JCDiagnostic$Warning", true, loader);
+                warningCtor = open(warnCls.getDeclaredConstructor(String.class, String.class, Object[].class));
+                logWarning = requireMethod(logCls, "warning", warnCls);
+            } catch (MissingOpensException e) {
+                throw e;
+            } catch (ReflectiveOperationException | LinkageError ignored) {
+            }
+
+            Object noticeKind = null;
+            Method printRawLines = null;
+            Method flushKind = null;
+            try {
+                Class<?> kindCls = Class.forName("com.sun.tools.javac.util.Log$WriterKind", true, loader);
+                noticeKind = requireField(kindCls, "NOTICE").get(null);
+                printRawLines = requireMethod(logCls, "printRawLines", kindCls, String.class);
+                try {
+                    flushKind = requireMethod(logCls, "flush", kindCls);
+                } catch (ReflectiveOperationException | LinkageError ignored) {
+                }
+            } catch (MissingOpensException e) {
+                throw e;
+            } catch (ReflectiveOperationException | LinkageError ignored) {
+            }
+
+            return new LogBindings(
+                    logInstance, errorCtor, logError, warningCtor, logWarning, noticeKind, printRawLines, flushKind);
         }
     }
 

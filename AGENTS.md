@@ -28,8 +28,8 @@ JAR). Plugin sources live directly in `src/` at the repository root.
 
 | Path | Purpose |
 | :--- | :--- |
-| `src/main/java/net/morphismmc/jabel/` | The plugin: `JabelPlugin`, `config/` option model, `javac/` frontend, `feature/` modules (with `feature/record/` and `feature/pattern/`), `lowering/` ASM engine |
-| `src/test/java/net/morphismmc/jabel/` | JUnit 5 contract tests (`InMemoryCompilerHarness`, `BytecodeAuditor`, `JabelContractTest`, `javac/JavacInternalsTest`) |
+| `src/main/java/net/morphismmc/jabel/` | The plugin: `JabelPlugin`, `config/` option model, `log/` internal logger, `javac/` frontend, `feature/` modules (with `feature/record/` and `feature/pattern/`), `lowering/` ASM engine |
+| `src/test/java/net/morphismmc/jabel/` | JUnit 5 contract tests (`InMemoryCompilerHarness`, `BytecodeAuditor`, `JabelContractTest`, `log/JabelLoggerTest`, `config/JabelConfigTest`, `javac/JavacInternalsTest`) |
 | `integration-tests/` | End-to-end suite compiled by JDK 25 (flagless through the shaded JAR) → `v52`, statically audited, and executed on a real Java 8 HotSpot runtime. |
 | `docs/` | `architecture.md` |
 
@@ -98,7 +98,8 @@ The shaded JAR is consumed by `integration-tests` via Shadow's built-in
 | File | Role |
 | :--- | :--- |
 | `JabelPlugin` | `com.sun.source.util.Plugin` impl (`autoStart() == true`), sole public API class in root package. |
-| `config/JabelConfig` | Immutable option model + `parse` of `-Xplugin:jabel` args. |
+| `config/JabelConfig` | Immutable option model + `parse` of `-Xplugin:jabel` args (with `-Djabel.log` fallback). |
+| `log/JabelLogger` | Zero-dependency per-compilation logger (`LogLevel`, `JabelLogger.Sink`, `{}` placeholders, lazy `Supplier`s). |
 | `javac/JavacFrontend` | Wiring: unlock features → compute phantom-only packages → wrap file manager → apply patches → register listener. |
 | `javac/JavacInternals` | Unified reflective bridge (`JavacInternals.of(task)`, `FeatureHandle`) to javac internals: progressive module access (`setAccessible` first, falling back once per named `Module` to shaded `Modules.openEntireModule`), `ClassValue`-cached `Context`/`Source.Feature` bindings scoped to the compiler `ClassLoader`, lazy `Context$Factory` hooks, and diagnostic/file-manager helpers. |
 | `javac/JavacFeaturePatches` | Per-compilation `CACHED_FLAGS` (`allowXxx`), `TransPatterns.target`, and `Symtab.noModule` implicit exports. |
@@ -107,7 +108,6 @@ The shaded JAR is consumed by `integration-tests` via Shadow's built-in
 | `javac/PhantomStubGenerator` | Sanitized platform-class stubs cached per binary name across compilations. |
 | `javac/PhantomSymbolGuard` | `TreePathScanner` producing the "Cannot directly reference …" error. |
 | `javac/CompilationTaskListener` | Runs the guard after `ANALYZE`, records superclass/sealed metadata, closes the lease on `COMPILATION`. |
-| `lowering/AsmSupport` | Shared ASM bytecode emission and constant-pool rewriting helpers used by lowerers. |
 | `lowering/BytecodeLowerer` | Pure ASM lowering contract (`needsLowering`, `requiresFrameComputation`, `createVisitor`). |
 | `lowering/LoweringPipeline` | Single-pass ASM chain over `BuiltInFeatures.lowerers()`, computing stack frames only when active lowerers request it and clamping classfile version to `V1_8`. |
 | `lowering/HierarchyAwareClassWriter` | `ClassWriter` resolving common superclasses from `LoweringContext` before `Class.forName`. |
@@ -192,7 +192,7 @@ The shaded JAR is consumed by `integration-tests` via Shadow's built-in
   ordering, identity `==` for javac symbol/FM matching, best-effort empty
   catches) carry targeted `@SuppressWarnings` — do not "fix" them.
 - JetBrains annotations mark the non-null contracts: `@ApiStatus.Internal` is
-  applied at package level on `config`, `javac`, `feature` (including
+  applied at package level on `config`, `log`, `javac`, `feature` (including
   `feature.record` and `feature.pattern`), and `lowering` via `package-info.java`
   (root `net.morphismmc.jabel` holds only `JabelPlugin`, the public API alongside
   `-Xplugin` args), `@Contract(pure = true)`/`@CheckReturnValue`/`@Unmodifiable`

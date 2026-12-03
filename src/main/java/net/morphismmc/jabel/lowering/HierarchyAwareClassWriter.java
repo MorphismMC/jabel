@@ -59,6 +59,12 @@ final class HierarchyAwareClassWriter extends ClassWriter {
             } while (c1 != null && !c1.isAssignableFrom(c2));
             return c1 == null ? OBJECT_INTERNAL : c1.getName().replace('.', '/');
         } catch (Throwable ignored) {
+            context.logger()
+                    .trace(
+                            "Common superclass for ({}, {}) fell back to java/lang/Object ({})",
+                            type1,
+                            type2,
+                            ignored.toString());
             return OBJECT_INTERNAL;
         }
     }

@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.tools.Diagnostic;
 import net.morphismmc.jabel.config.JabelConfig;
+import net.morphismmc.jabel.log.LogLevel;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledForJreRange;
 import org.junit.jupiter.api.condition.JRE;
@@ -604,32 +605,115 @@ class JabelContractTest {
                 "removed disable= option should be rejected as unknown");
         assertThrows(
                 IllegalArgumentException.class,
-                () -> JabelConfig.parse("debug=yes"),
-                "non-boolean option values should be rejected");
-        assertFalse(JabelConfig.parse("debug=false").debug());
+                () -> JabelConfig.parse("debug"),
+                "removed debug option should be rejected as unknown");
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> JabelConfig.parse("debug=true"),
+                "removed debug=true option should be rejected as unknown");
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> JabelConfig.parse("debug=false"),
+                "removed debug=false option should be rejected as unknown");
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> JabelConfig.parse("log=verbose"),
+                "invalid log level should be rejected");
+        assertEquals(LogLevel.DEBUG, JabelConfig.parse("log=debug").logLevel());
     }
 
     @Test
-    void nonJava8TargetGuardAndDebugNotice() {
+    void nonJava8TargetGuardAndLoggingLevelsEndToEnd() {
         InMemoryCompilerHarness.CompilationResult jdk17Res = InMemoryCompilerHarness.compileWithOptions(
                 Map.of("p.Jdk17Sample", "package p; public record Jdk17Sample(int x) {}"), List.of("--release", "17"));
         assertTrue(jdk17Res.success(), jdk17Res.formattedDiagnostics());
         assertTrue(
                 jdk17Res.diagnostics().stream()
                         .anyMatch(d -> d.getKind() == Diagnostic.Kind.WARNING
-                                && d.getMessage(Locale.ROOT).contains("Jabel is inactive for this compilation")),
+                                && d.getMessage(Locale.ROOT)
+                                        .contains("[jabel] Jabel is inactive for this compilation")),
                 "Expected non-Java-8 inactivity warning, got:\n" + jdk17Res.formattedDiagnostics());
         byte[] jdk17Bytes = jdk17Res.classes().get("p.Jdk17Sample");
         int majorVersion = ((jdk17Bytes[6] & 0xFF) << 8) | (jdk17Bytes[7] & 0xFF);
         assertEquals(Opcodes.V17, majorVersion, "Expected untouched Java 17 classfile version");
 
+        // log=off silences Jabel warnings (both inactivity and CompactMain) while preserving compile errors
+        InMemoryCompilerHarness.CompilationResult jdk17OffRes = InMemoryCompilerHarness.compileWithOptions(
+                Map.of("p.Jdk17Silent", "package p; public record Jdk17Silent(int x) {}"),
+                List.of("--release", "17"),
+                "log=off");
+        assertTrue(jdk17OffRes.success(), jdk17OffRes.formattedDiagnostics());
+        assertFalse(
+                jdk17OffRes.diagnostics().stream().anyMatch(d -> d.getKind() == Diagnostic.Kind.WARNING),
+                "log=off must silence inactivity warning, got:\n" + jdk17OffRes.formattedDiagnostics());
+        assertTrue(jdk17OffRes.output().isEmpty(), "log=off must produce empty notice output");
+
+        InMemoryCompilerHarness.CompilationResult compactOffRes = InMemoryCompilerHarness.compileAndAudit(
+                Map.of("m.SilentMain", "package m; public class SilentMain { void main(String[] args) {} }"),
+                "log=off");
+        assertFalse(
+                compactOffRes.diagnostics().stream()
+                        .anyMatch(d -> d.getKind() == Diagnostic.Kind.WARNING
+                                && d.getMessage(Locale.ROOT).contains("[jabel]")),
+                "log=off must silence CompactMain warnings, got:\n" + compactOffRes.formattedDiagnostics());
+
+        InMemoryCompilerHarness.CompilationResult phantomErrOff = InMemoryCompilerHarness.compile(
+                Map.of("p.BadPhantom", "package p; public class BadPhantom { Class<?> c = java.lang.Record.class; }"),
+                "log=off");
+        assertFalse(phantomErrOff.success(), "PhantomSymbolGuard compile errors must not be silenced by log=off");
+
+        // Default WARN produces empty NOTICE output
+        InMemoryCompilerHarness.CompilationResult defaultRes = InMemoryCompilerHarness.compileAndAudit(
+                Map.of("p.DefaultRec", "package p; public record DefaultRec(int x) {}"));
+        assertTrue(defaultRes.output().isEmpty(), "Default WARN level should emit no notice output");
+
+        // log=info emits INFO initialization + compilation summary, no DEBUG/TRACE, no warnings
+        InMemoryCompilerHarness.CompilationResult infoRes = InMemoryCompilerHarness.compileAndAudit(
+                Map.of("p.InfoRec", "package p; public record InfoRec(int x) {}"), "log=info");
+        assertTrue(infoRes.output().contains("[jabel] [INFO] Initialized"), infoRes.output());
+        assertTrue(infoRes.output().contains("[jabel] [INFO] Finished compilation"), infoRes.output());
+        assertFalse(infoRes.output().contains("[jabel] [DEBUG]"), infoRes.output());
+        assertFalse(infoRes.output().contains("[jabel] [TRACE]"), infoRes.output());
+        assertFalse(
+                infoRes.diagnostics().stream()
+                        .anyMatch(d -> d.getKind() == Diagnostic.Kind.NOTE
+                                || (d.getKind() == Diagnostic.Kind.WARNING
+                                        && d.getMessage(Locale.ROOT).contains("[jabel]"))),
+                "INFO logs must not emit javac warnings or NOTE diagnostics:\n" + infoRes.formattedDiagnostics());
+
+        // log=debug emits DEBUG lines, no TRACE lines
         InMemoryCompilerHarness.CompilationResult debugRes = InMemoryCompilerHarness.compileAndAudit(
-                Map.of("p.DebugRec", "package p; public record DebugRec(int x) {}"), "debug");
-        assertTrue(debugRes.success());
-        String debugConfigString = JabelConfig.parse("debug").toString();
-        assertTrue(
-                debugConfigString.contains("debug=true"),
-                "Expected non-empty JabelConfig.toString(), got: '" + debugConfigString + "'");
+                Map.of("p.DebugRec", "package p; public record DebugRec(int x) {}"), "log=debug");
+        assertTrue(debugRes.output().contains("[jabel] [INFO] Initialized"), debugRes.output());
+        assertTrue(debugRes.output().contains("[jabel] [DEBUG] Unlocked"), debugRes.output());
+        assertTrue(debugRes.output().contains("[jabel] [DEBUG] Lowered p/DebugRec"), debugRes.output());
+        assertFalse(debugRes.output().contains("[jabel] [TRACE]"), debugRes.output());
+
+        // log=trace emits TRACE lines across frontend, lowering, and feature modules
+        InMemoryCompilerHarness.CompilationResult traceRes = InMemoryCompilerHarness.compileAndAudit(
+                Map.of("p.TraceRec", "package p; public record TraceRec(int x) {}"), "log=trace");
+        assertTrue(traceRes.output().contains("[jabel] [TRACE] Injected phantom stub"), traceRes.output());
+        assertTrue(traceRes.output().contains("[jabel] [TRACE] RecordFeature: lowered p/TraceRec"), traceRes.output());
+        assertTrue(traceRes.output().contains("[jabel] [TRACE] Released SourceFeatures.Lease"), traceRes.output());
+
+        // -Djabel.log fallback and -Xplugin:jabel log=... override
+        String previous = System.getProperty(JabelConfig.LOG_LEVEL_PROPERTY);
+        try {
+            System.setProperty(JabelConfig.LOG_LEVEL_PROPERTY, "info");
+            InMemoryCompilerHarness.CompilationResult propRes = InMemoryCompilerHarness.compileAndAudit(
+                    Map.of("p.PropRec", "package p; public record PropRec(int x) {}"));
+            assertTrue(propRes.output().contains("[jabel] [INFO] Initialized"), propRes.output());
+
+            InMemoryCompilerHarness.CompilationResult overrideRes = InMemoryCompilerHarness.compileAndAudit(
+                    Map.of("p.OverrideRec", "package p; public record OverrideRec(int x) {}"), "log=off");
+            assertTrue(overrideRes.output().isEmpty(), "-Xplugin:jabel log=off must override -Djabel.log");
+        } finally {
+            if (previous == null) {
+                System.clearProperty(JabelConfig.LOG_LEVEL_PROPERTY);
+            } else {
+                System.setProperty(JabelConfig.LOG_LEVEL_PROPERTY, previous);
+            }
+        }
     }
 
     @Test

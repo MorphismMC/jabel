@@ -6,6 +6,7 @@ Jabel v2 replaces ByteBuddy instrumentation and AST-level desugaring with a deco
 
 1. **Thin `javac` frontend (`net.morphismmc.jabel.javac`)**
    - Centralizes all `com.sun.tools.javac.*` reflective access in `JavacInternals` using progressive module opening (standard `setAccessible` first, falling back once per named compiler `Module` to shaded `Reflect` `Modules.openEntireModule`), `ClassValue`-cached core `Context` and `Source.Feature` bindings scoped to the compiler `ClassLoader`, lazy `Context$Factory` hooks, and diagnostic/file-manager helpers. **Never import `com.sun.tools.javac.*` directly** in main sources so a single JAR stays portable across JDK 17–25+.
+   - Internal logging (`net.morphismmc.jabel.log`: `JabelLogger`, `LogLevel`, `JabelLogger.Sink`) provides zero-dependency, per-compilation logging routed through `javac`'s `Log` (`ERROR` / `WARN` as structured `JCDiagnostic` compiler diagnostics, `INFO` / `DEBUG` / `TRACE` to the `WriterKind.NOTICE` stream without `Note:` prefixes or `-Werror` interference).
    - `JavacFeaturePatches` applies per-compilation `allowXxx` cached flag updates, raises `TransPatterns.target` when needed for primitive pattern switches, and exports `java.base` packages (excluding phantom-only packages) to `noModule` for compact source files.
    - Unlocks `Source.Feature` levels cleanly via reference-counted `SourceFeatures.Lease` scopes per compilation lifecycle.
    - Preserves `--release 8` (`ct.sym`) standard library API boundaries so Java 9+ library calls (such as `List.of()`, `String.isBlank()`, or `ByteBuffer.flip()` return-type mismatches) are still rejected at compile time.
@@ -23,7 +24,7 @@ Jabel v2 replaces ByteBuddy instrumentation and AST-level desugaring with a deco
 
 ## Built-In Feature Modules
 
-Each module implements `LanguageFeature` (and `BytecodeLowerer` when it transforms bytecode; multi-file lowering subsystems live in `net.morphismmc.jabel.feature.record` with `RecordHelperEmitter` and `net.morphismmc.jabel.feature.pattern` with `SwitchBootstrapEmitter`, `PrimitiveSwitchSupport`, and `ExactConversionEmitter`, sharing `lowering/AsmSupport`) under `src/main/java/net/morphismmc/jabel/feature` and is registered in `BuiltInFeatures.ALL` (order-independent):
+Each module implements `LanguageFeature` (and `BytecodeLowerer` when it transforms bytecode; multi-file lowering subsystems live in `net.morphismmc.jabel.feature.record` with `RecordHelperEmitter` and `net.morphismmc.jabel.feature.pattern` with `SwitchBootstrapEmitter`, `PrimitiveSwitchSupport`, and `ExactConversionEmitter`) under `src/main/java/net/morphismmc/jabel/feature` and is registered in `BuiltInFeatures.ALL` (order-independent):
 
 | Module | Introduced in | Kind | Lowering behavior |
 | :--- | :--- | :--- | :--- |

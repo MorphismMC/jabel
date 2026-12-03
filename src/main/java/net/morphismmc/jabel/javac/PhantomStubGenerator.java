@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import net.morphismmc.jabel.log.JabelLogger;
 import org.jspecify.annotations.Nullable;
 import org.objectweb.asm.Attribute;
 import org.objectweb.asm.ClassReader;
@@ -23,25 +24,23 @@ import org.objectweb.asm.Opcodes;
  */
 final class PhantomStubGenerator {
 
+    private static final byte[] ABSENT = new byte[0];
     private static final Map<String, byte[]> CACHE = new ConcurrentHashMap<>();
 
     private PhantomStubGenerator() {}
 
-    static boolean existsInHostJdk(String binaryName) {
-        return CACHE.containsKey(binaryName)
-                || Object.class.getResource("/" + binaryName.replace('.', '/') + ".class") != null;
+    static byte @Nullable [] findSanitizedStub(String binaryName, JabelLogger logger) {
+        byte[] cached = CACHE.computeIfAbsent(binaryName, name -> generateStubOrAbsent(name, logger));
+        return cached.length == 0 ? null : cached;
     }
 
-    static byte[] getSanitizedStub(String binaryName) {
-        return CACHE.computeIfAbsent(binaryName, PhantomStubGenerator::generateStub);
-    }
-
-    private static byte[] generateStub(String binaryName) {
+    private static byte[] generateStubOrAbsent(String binaryName, JabelLogger logger) {
         String resourcePath = "/" + binaryName.replace('.', '/') + ".class";
         byte[] raw;
         try (InputStream in = Object.class.getResourceAsStream(resourcePath)) {
             if (in == null) {
-                throw new IllegalStateException("Phantom platform class not found in host JDK: " + binaryName);
+                logger.trace("Phantom platform class absent on host JDK: {}", binaryName);
+                return ABSENT;
             }
             raw = in.readAllBytes();
         } catch (IOException e) {
@@ -110,6 +109,8 @@ final class PhantomStubGenerator {
             }
         };
         reader.accept(sanitizer, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
-        return writer.toByteArray();
+        byte[] stub = writer.toByteArray();
+        logger.trace("Generated sanitized phantom stub for {} ({} -> {} bytes)", binaryName, raw.length, stub.length);
+        return stub;
     }
 }

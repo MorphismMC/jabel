@@ -1,7 +1,6 @@
 package net.morphismmc.jabel.feature.pattern;
 
 import java.util.function.BiConsumer;
-import net.morphismmc.jabel.lowering.AsmSupport;
 import org.jspecify.annotations.Nullable;
 import org.objectweb.asm.ConstantDynamic;
 import org.objectweb.asm.Label;
@@ -83,8 +82,7 @@ final class PrimitiveSwitchSupport {
                 boolean expected = "TRUE".equals(cd.getName());
                 mv.visitVarInsn(Opcodes.ILOAD, 0);
                 mv.visitJumpInsn(expected ? Opcodes.IFEQ : Opcodes.IFNE, nextCase);
-                AsmSupport.pushInt(mv, index);
-                mv.visitInsn(Opcodes.IRETURN);
+                emitReturnIndex(mv, index);
                 return;
             }
             if ("Ljava/lang/Class;".equals(cd.getDescriptor())) {
@@ -101,10 +99,9 @@ final class PrimitiveSwitchSupport {
             switch (selectorType.getSort()) {
                 case Type.BYTE, Type.SHORT, Type.CHAR, Type.INT -> {
                     mv.visitVarInsn(Opcodes.ILOAD, 0);
-                    AsmSupport.pushInt(mv, intVal);
+                    pushInt(mv, intVal);
                     mv.visitJumpInsn(Opcodes.IF_ICMPNE, nextCase);
-                    AsmSupport.pushInt(mv, index);
-                    mv.visitInsn(Opcodes.IRETURN);
+                    emitReturnIndex(mv, index);
                 }
                 default -> mv.visitJumpInsn(Opcodes.GOTO, nextCase);
             }
@@ -120,8 +117,7 @@ final class PrimitiveSwitchSupport {
             mv.visitLdcInsn(longVal);
             mv.visitInsn(Opcodes.LCMP);
             mv.visitJumpInsn(Opcodes.IFNE, nextCase);
-            AsmSupport.pushInt(mv, index);
-            mv.visitInsn(Opcodes.IRETURN);
+            emitReturnIndex(mv, index);
             return;
         }
 
@@ -134,8 +130,7 @@ final class PrimitiveSwitchSupport {
             mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Float", "floatToIntBits", "(F)I", false);
             mv.visitLdcInsn(Float.floatToIntBits(floatVal));
             mv.visitJumpInsn(Opcodes.IF_ICMPNE, nextCase);
-            AsmSupport.pushInt(mv, index);
-            mv.visitInsn(Opcodes.IRETURN);
+            emitReturnIndex(mv, index);
             return;
         }
 
@@ -149,8 +144,7 @@ final class PrimitiveSwitchSupport {
             mv.visitLdcInsn(Double.doubleToLongBits(doubleVal));
             mv.visitInsn(Opcodes.LCMP);
             mv.visitJumpInsn(Opcodes.IFNE, nextCase);
-            AsmSupport.pushInt(mv, index);
-            mv.visitInsn(Opcodes.IRETURN);
+            emitReturnIndex(mv, index);
             return;
         }
 
@@ -162,8 +156,7 @@ final class PrimitiveSwitchSupport {
                 return;
             }
             if (isPrimitiveCompatibleReference(selectorType, type.getInternalName())) {
-                AsmSupport.pushInt(mv, index);
-                mv.visitInsn(Opcodes.IRETURN);
+                emitReturnIndex(mv, index);
             } else {
                 mv.visitJumpInsn(Opcodes.GOTO, nextCase);
             }
@@ -213,8 +206,7 @@ final class PrimitiveSwitchSupport {
         int from = selectorPrim.getSort();
         int to = targetPrim.getSort();
         if (isUnconditionalExact(from, to)) {
-            AsmSupport.pushInt(mv, index);
-            mv.visitInsn(Opcodes.IRETURN);
+            emitReturnIndex(mv, index);
             return;
         }
         if (from == Type.BOOLEAN || to == Type.BOOLEAN) {
@@ -239,8 +231,7 @@ final class PrimitiveSwitchSupport {
         int to = targetPrim.getSort();
         if (isUnconditionalExact(from, to)) {
             mv.visitInsn(selectorPrim.getSize() == 2 ? Opcodes.POP2 : Opcodes.POP);
-            AsmSupport.pushInt(mv, index);
-            mv.visitInsn(Opcodes.IRETURN);
+            emitReturnIndex(mv, index);
             return;
         }
         if (from == Type.BOOLEAN || to == Type.BOOLEAN) {
@@ -251,8 +242,7 @@ final class PrimitiveSwitchSupport {
 
         if ((from == Type.BYTE || from == Type.SHORT) && to == Type.CHAR) {
             mv.visitJumpInsn(Opcodes.IFLT, nextCase);
-            AsmSupport.pushInt(mv, index);
-            mv.visitInsn(Opcodes.IRETURN);
+            emitReturnIndex(mv, index);
             return;
         }
 
@@ -264,8 +254,7 @@ final class PrimitiveSwitchSupport {
         mv.visitMethodInsn(
                 Opcodes.INVOKESTATIC, thisClass, ExactConversionEmitter.HELPER_PREFIX + methodName, desc, isInterface);
         mv.visitJumpInsn(Opcodes.IFEQ, nextCase);
-        AsmSupport.pushInt(mv, index);
-        mv.visitInsn(Opcodes.IRETURN);
+        emitReturnIndex(mv, index);
     }
 
     private static boolean isUnconditionalExact(int from, int to) {
@@ -309,5 +298,22 @@ final class PrimitiveSwitchSupport {
                         || selectorPrim.getSort() == Type.DOUBLE;
             default -> false;
         };
+    }
+
+    static void pushInt(MethodVisitor mv, int value) {
+        if (value >= -1 && value <= 5) {
+            mv.visitInsn(Opcodes.ICONST_0 + value);
+        } else if (value >= Byte.MIN_VALUE && value <= Byte.MAX_VALUE) {
+            mv.visitIntInsn(Opcodes.BIPUSH, value);
+        } else if (value >= Short.MIN_VALUE && value <= Short.MAX_VALUE) {
+            mv.visitIntInsn(Opcodes.SIPUSH, value);
+        } else {
+            mv.visitLdcInsn(value);
+        }
+    }
+
+    private static void emitReturnIndex(MethodVisitor mv, int index) {
+        pushInt(mv, index);
+        mv.visitInsn(Opcodes.IRETURN);
     }
 }

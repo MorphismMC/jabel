@@ -9,11 +9,14 @@ import java.util.stream.Collectors;
 import net.morphismmc.jabel.feature.LanguageFeature;
 import net.morphismmc.jabel.feature.pattern.SwitchBootstrapEmitter.SwitchKind;
 import net.morphismmc.jabel.feature.pattern.SwitchBootstrapEmitter.SynthesizedSwitch;
+import net.morphismmc.jabel.log.JabelLogger;
 import net.morphismmc.jabel.lowering.BytecodeLowerer;
 import net.morphismmc.jabel.lowering.ClassMetadata;
 import net.morphismmc.jabel.lowering.LoweringContext;
 import org.jspecify.annotations.Nullable;
 import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.ConstantDynamic;
+import org.objectweb.asm.FieldVisitor;
 import org.objectweb.asm.Handle;
 import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodVisitor;
@@ -92,21 +95,24 @@ public final class PatternMatchingFeature implements LanguageFeature, BytecodeLo
 
     @Override
     public ClassVisitor createVisitor(ClassVisitor delegate, ClassMetadata metadata, LoweringContext context) {
-        return new PatternMatchingClassVisitor(delegate, metadata.name(), metadata.isInterface());
+        return new PatternMatchingClassVisitor(delegate, metadata.name(), metadata.isInterface(), context.logger());
     }
 
     private static final class PatternMatchingClassVisitor extends ClassVisitor {
 
         private final String thisClass;
         private final boolean isInterface;
+        private final JabelLogger logger;
         private final List<SynthesizedSwitch> synthesized = new ArrayList<>();
         private final Map<String, String> requestedExactHelpers = new LinkedHashMap<>();
         private int counter;
+        private boolean rewroteMatchException;
 
-        PatternMatchingClassVisitor(ClassVisitor delegate, String thisClass, boolean isInterface) {
+        PatternMatchingClassVisitor(ClassVisitor delegate, String thisClass, boolean isInterface, JabelLogger logger) {
             super(Opcodes.ASM9, delegate);
             this.thisClass = thisClass;
             this.isInterface = isInterface;
+            this.logger = logger;
         }
 
         @Override
@@ -118,8 +124,19 @@ public final class PatternMatchingFeature implements LanguageFeature, BytecodeLo
         }
 
         @Override
+        public @Nullable FieldVisitor visitField(
+                int access, String name, String descriptor, @Nullable String signature, @Nullable Object value) {
+            return super.visitField(
+                    access, name, rewriteNonNullDescriptor(descriptor), rewriteDescriptor(signature), value);
+        }
+
+        @Override
         public @Nullable MethodVisitor visitMethod(
-                int access, String name, String descriptor, String signature, String @Nullable [] exceptions) {
+                int access,
+                String name,
+                String descriptor,
+                @Nullable String signature,
+                String @Nullable [] exceptions) {
             String[] rewrittenExceptions = null;
             if (exceptions != null) {
                 rewrittenExceptions = new String[exceptions.length];
@@ -127,7 +144,12 @@ public final class PatternMatchingFeature implements LanguageFeature, BytecodeLo
                     rewrittenExceptions[i] = rewriteInternalName(exceptions[i]);
                 }
             }
-            MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, rewrittenExceptions);
+            MethodVisitor mv = super.visitMethod(
+                    access,
+                    name,
+                    rewriteNonNullDescriptor(descriptor),
+                    rewriteDescriptor(signature),
+                    rewrittenExceptions);
             if (mv == null) {
                 return null;
             }
@@ -135,6 +157,11 @@ public final class PatternMatchingFeature implements LanguageFeature, BytecodeLo
                 @Override
                 public void visitTypeInsn(int opcode, String type) {
                     super.visitTypeInsn(opcode, rewriteInternalName(type));
+                }
+
+                @Override
+                public void visitFieldInsn(int opcode, String owner, String fName, String fDesc) {
+                    super.visitFieldInsn(opcode, rewriteInternalName(owner), fName, rewriteNonNullDescriptor(fDesc));
                 }
 
                 @Override
@@ -151,27 +178,33 @@ public final class PatternMatchingFeature implements LanguageFeature, BytecodeLo
                         return;
                     }
                     super.visitMethodInsn(
-                            opcode, rewriteInternalName(owner), mName, rewriteDescriptor(mDesc), ownerIsInterface);
+                            opcode,
+                            rewriteInternalName(owner),
+                            mName,
+                            rewriteNonNullDescriptor(mDesc),
+                            ownerIsInterface);
                 }
 
                 @Override
-                public void visitTryCatchBlock(Label start, Label end, Label handler, String type) {
-                    super.visitTryCatchBlock(start, end, handler, rewriteInternalName(type));
+                public void visitTryCatchBlock(Label start, Label end, Label handler, @Nullable String type) {
+                    super.visitTryCatchBlock(start, end, handler, type == null ? null : rewriteInternalName(type));
                 }
 
                 @Override
                 public void visitLocalVariable(
-                        String varName, String varDesc, String varSig, Label start, Label end, int index) {
-                    super.visitLocalVariable(varName, rewriteDescriptor(varDesc), varSig, start, end, index);
+                        String varName, String varDesc, @Nullable String varSig, Label start, Label end, int index) {
+                    super.visitLocalVariable(
+                            varName, rewriteNonNullDescriptor(varDesc), rewriteDescriptor(varSig), start, end, index);
+                }
+
+                @Override
+                public void visitMultiANewArrayInsn(String desc, int numDimensions) {
+                    super.visitMultiANewArrayInsn(rewriteNonNullDescriptor(desc), numDimensions);
                 }
 
                 @Override
                 public void visitLdcInsn(Object value) {
-                    if (value instanceof Type t && MATCH_EXCEPTION.equals(t.getInternalName())) {
-                        super.visitLdcInsn(Type.getObjectType(ILLEGAL_STATE_EXCEPTION));
-                    } else {
-                        super.visitLdcInsn(value);
-                    }
+                    super.visitLdcInsn(rewriteConstant(value));
                 }
 
                 @Override
@@ -189,7 +222,11 @@ public final class PatternMatchingFeature implements LanguageFeature, BytecodeLo
                         super.visitMethodInsn(Opcodes.INVOKESTATIC, thisClass, helperName, indyDesc, isInterface);
                         return;
                     }
-                    super.visitInvokeDynamicInsn(indyName, indyDesc, bsm, bsmArgs);
+                    super.visitInvokeDynamicInsn(
+                            indyName,
+                            rewriteNonNullDescriptor(indyDesc),
+                            rewriteHandle(bsm),
+                            rewriteConstants(bsmArgs));
                 }
             };
         }
@@ -203,15 +240,87 @@ public final class PatternMatchingFeature implements LanguageFeature, BytecodeLo
             if (!requestedExactHelpers.isEmpty()) {
                 new ExactConversionEmitter(cv, thisClass, isInterface).emitAll(requestedExactHelpers);
             }
+            logger.trace(
+                    "PatternMatchingFeature: lowered {} (switches={}, exactHelpers={}, rewroteMatchException={})",
+                    thisClass,
+                    synthesized.size(),
+                    requestedExactHelpers.size(),
+                    rewroteMatchException);
             super.visitEnd();
         }
 
-        private static String rewriteInternalName(String name) {
-            return MATCH_EXCEPTION.equals(name) ? ILLEGAL_STATE_EXCEPTION : name;
+        private String rewriteInternalName(String name) {
+            if (MATCH_EXCEPTION.equals(name)) {
+                rewroteMatchException = true;
+                return ILLEGAL_STATE_EXCEPTION;
+            }
+            return name.startsWith("[") ? rewriteNonNullDescriptor(name) : name;
         }
 
-        private static String rewriteDescriptor(String desc) {
-            return desc.contains(MATCH_EXCEPTION) ? desc.replace(MATCH_EXCEPTION, ILLEGAL_STATE_EXCEPTION) : desc;
+        private String rewriteNonNullDescriptor(String desc) {
+            if (desc.contains(MATCH_EXCEPTION)) {
+                rewroteMatchException = true;
+                return desc.replace(MATCH_EXCEPTION, ILLEGAL_STATE_EXCEPTION);
+            }
+            return desc;
+        }
+
+        private @Nullable String rewriteDescriptor(@Nullable String desc) {
+            return desc == null ? null : rewriteNonNullDescriptor(desc);
+        }
+
+        private Type rewriteType(Type type) {
+            return switch (type.getSort()) {
+                case Type.OBJECT ->
+                    MATCH_EXCEPTION.equals(type.getInternalName())
+                            ? markRewroteMatchException(Type.getObjectType(ILLEGAL_STATE_EXCEPTION))
+                            : type;
+                case Type.ARRAY, Type.METHOD -> Type.getType(rewriteNonNullDescriptor(type.getDescriptor()));
+                default -> type;
+            };
+        }
+
+        private Type markRewroteMatchException(Type replacement) {
+            rewroteMatchException = true;
+            return replacement;
+        }
+
+        private Handle rewriteHandle(Handle handle) {
+            String newOwner = rewriteInternalName(handle.getOwner());
+            String newDesc = rewriteNonNullDescriptor(handle.getDesc());
+            if (newOwner.equals(handle.getOwner()) && newDesc.equals(handle.getDesc())) {
+                return handle;
+            }
+            return new Handle(handle.getTag(), newOwner, handle.getName(), newDesc, handle.isInterface());
+        }
+
+        private Object[] rewriteConstants(Object[] values) {
+            Object[] rewritten = new Object[values.length];
+            for (int i = 0; i < values.length; i++) {
+                rewritten[i] = rewriteConstant(values[i]);
+            }
+            return rewritten;
+        }
+
+        private Object rewriteConstant(Object constant) {
+            if (constant instanceof Type type) {
+                return rewriteType(type);
+            }
+            if (constant instanceof Handle handle) {
+                return rewriteHandle(handle);
+            }
+            if (constant instanceof ConstantDynamic condy) {
+                Object[] args = new Object[condy.getBootstrapMethodArgumentCount()];
+                for (int i = 0; i < args.length; i++) {
+                    args[i] = rewriteConstant(condy.getBootstrapMethodArgument(i));
+                }
+                return new ConstantDynamic(
+                        condy.getName(),
+                        rewriteNonNullDescriptor(condy.getDescriptor()),
+                        rewriteHandle(condy.getBootstrapMethod()),
+                        args);
+            }
+            return constant;
         }
     }
 }

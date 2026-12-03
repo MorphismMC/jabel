@@ -111,8 +111,18 @@ class JabelFileManager extends ForwardingJavaFileManager<JavaFileManager> {
             }
         }
         for (String phantom : matchingPhantoms) {
-            if (!existingBinaryNames.contains(phantom) && PhantomStubGenerator.existsInHostJdk(phantom)) {
-                result.add(new PhantomClassFileObject(phantom, PhantomStubGenerator.getSanitizedStub(phantom)));
+            if (!existingBinaryNames.contains(phantom)) {
+                byte[] stub = PhantomStubGenerator.findSanitizedStub(phantom, loweringContext.logger());
+                if (stub != null) {
+                    loweringContext
+                            .logger()
+                            .trace(
+                                    "Injected phantom stub {} into {} (list {})",
+                                    phantom,
+                                    location.getName(),
+                                    packageName);
+                    result.add(new PhantomClassFileObject(phantom, stub));
+                }
             }
         }
         return result;
@@ -143,9 +153,17 @@ class JabelFileManager extends ForwardingJavaFileManager<JavaFileManager> {
         if (existing == null
                 && kind == JavaFileObject.Kind.CLASS
                 && isSystemJavaBaseLocation(location)
-                && phantomBinaryNames.contains(className)
-                && PhantomStubGenerator.existsInHostJdk(className)) {
-            return new PhantomClassFileObject(className, PhantomStubGenerator.getSanitizedStub(className));
+                && phantomBinaryNames.contains(className)) {
+            byte[] stub = PhantomStubGenerator.findSanitizedStub(className, loweringContext.logger());
+            if (stub != null) {
+                loweringContext
+                        .logger()
+                        .trace(
+                                "Injected phantom stub {} into {} (input lookup)",
+                                className,
+                                location != null ? location.getName() : "<null>");
+                return new PhantomClassFileObject(className, stub);
+            }
         }
         return existing;
     }

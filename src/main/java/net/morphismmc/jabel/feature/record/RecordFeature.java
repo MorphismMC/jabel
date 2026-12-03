@@ -1,15 +1,19 @@
 package net.morphismmc.jabel.feature.record;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import net.morphismmc.jabel.feature.LanguageFeature;
 import net.morphismmc.jabel.feature.record.RecordHelperEmitter.BootstrapInfo;
-import net.morphismmc.jabel.lowering.AsmSupport;
+import net.morphismmc.jabel.log.JabelLogger;
+import net.morphismmc.jabel.log.LogLevel;
 import net.morphismmc.jabel.lowering.BytecodeLowerer;
 import net.morphismmc.jabel.lowering.ClassMetadata;
 import net.morphismmc.jabel.lowering.LoweringContext;
 import org.jspecify.annotations.Nullable;
 import org.objectweb.asm.Attribute;
 import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.ConstantDynamic;
 import org.objectweb.asm.FieldVisitor;
 import org.objectweb.asm.Handle;
 import org.objectweb.asm.Label;
@@ -72,20 +76,22 @@ public final class RecordFeature implements LanguageFeature, BytecodeLowerer {
 
     @Override
     public ClassVisitor createVisitor(ClassVisitor delegate, ClassMetadata metadata, LoweringContext context) {
-        return new RecordClassVisitor(delegate, metadata.name());
+        return new RecordClassVisitor(delegate, metadata.name(), context.logger());
     }
 
     private static final class RecordClassVisitor extends ClassVisitor {
 
         private final String thisClass;
+        private final JabelLogger logger;
         private @Nullable String equalsDesc;
         private @Nullable String hashCodeDesc;
         private @Nullable String toStringDesc;
         private @Nullable BootstrapInfo bootstrapInfo;
 
-        RecordClassVisitor(ClassVisitor delegate, String thisClass) {
+        RecordClassVisitor(ClassVisitor delegate, String thisClass, JabelLogger logger) {
             super(Opcodes.ASM9, delegate);
             this.thisClass = thisClass;
+            this.logger = logger;
         }
 
         @Override
@@ -192,13 +198,11 @@ public final class RecordFeature implements LanguageFeature, BytecodeLowerer {
                                 throw new IllegalStateException("Unsupported ObjectMethods indy method: " + indyName);
                         }
                     }
-                    Object[] newArgs = AsmSupport.rewriteConstants(
-                            bsmArgs,
-                            RecordClassVisitor::rewriteType,
-                            RecordClassVisitor::rewriteHandle,
-                            RecordClassVisitor::rewriteNonNullDescriptor);
                     super.visitInvokeDynamicInsn(
-                            indyName, rewriteNonNullDescriptor(indyDesc), rewriteHandle(bsm), newArgs);
+                            indyName,
+                            rewriteNonNullDescriptor(indyDesc),
+                            rewriteHandle(bsm),
+                            rewriteConstants(bsmArgs));
                 }
             };
         }
@@ -216,11 +220,29 @@ public final class RecordFeature implements LanguageFeature, BytecodeLowerer {
                     RecordHelperEmitter.emitToStringHelper(cv, toStringDesc, bootstrapInfo);
                 }
             }
+            if (logger.isEnabled(LogLevel.TRACE)) {
+                List<String> helpers = new ArrayList<>(3);
+                if (bootstrapInfo != null) {
+                    if (equalsDesc != null) {
+                        helpers.add("$jabel$record$equals");
+                    }
+                    if (hashCodeDesc != null) {
+                        helpers.add("$jabel$record$hashCode");
+                    }
+                    if (toStringDesc != null) {
+                        helpers.add("$jabel$record$toString");
+                    }
+                }
+                logger.trace("RecordFeature: lowered {} (helpers=[{}])", thisClass, String.join(", ", helpers));
+            }
             super.visitEnd();
         }
 
         private static String rewriteInternalName(String internalName) {
-            return RECORD_INTERNAL.equals(internalName) ? OBJECT_INTERNAL : internalName;
+            if (RECORD_INTERNAL.equals(internalName)) {
+                return OBJECT_INTERNAL;
+            }
+            return internalName.startsWith("[") ? rewriteNonNullDescriptor(internalName) : internalName;
         }
 
         private static String rewriteNonNullDescriptor(String desc) {
@@ -249,12 +271,33 @@ public final class RecordFeature implements LanguageFeature, BytecodeLowerer {
             return new Handle(handle.getTag(), newOwner, handle.getName(), newDesc, handle.isInterface());
         }
 
+        private static Object[] rewriteConstants(Object[] values) {
+            Object[] rewritten = new Object[values.length];
+            for (int i = 0; i < values.length; i++) {
+                rewritten[i] = rewriteConstant(values[i]);
+            }
+            return rewritten;
+        }
+
         private static Object rewriteConstant(Object constant) {
-            return AsmSupport.rewriteConstant(
-                    constant,
-                    RecordClassVisitor::rewriteType,
-                    RecordClassVisitor::rewriteHandle,
-                    RecordClassVisitor::rewriteNonNullDescriptor);
+            if (constant instanceof Type type) {
+                return rewriteType(type);
+            }
+            if (constant instanceof Handle handle) {
+                return rewriteHandle(handle);
+            }
+            if (constant instanceof ConstantDynamic condy) {
+                Object[] args = new Object[condy.getBootstrapMethodArgumentCount()];
+                for (int i = 0; i < args.length; i++) {
+                    args[i] = rewriteConstant(condy.getBootstrapMethodArgument(i));
+                }
+                return new ConstantDynamic(
+                        condy.getName(),
+                        rewriteNonNullDescriptor(condy.getDescriptor()),
+                        rewriteHandle(condy.getBootstrapMethod()),
+                        args);
+            }
+            return constant;
         }
     }
 }

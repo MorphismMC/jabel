@@ -2,7 +2,6 @@ package net.morphismmc.jabel.feature.pattern;
 
 import java.util.List;
 import java.util.function.BiConsumer;
-import net.morphismmc.jabel.lowering.AsmSupport;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ConstantDynamic;
 import org.objectweb.asm.Label;
@@ -50,8 +49,7 @@ final class SwitchBootstrapEmitter {
     }
 
     private void emitSwitchHelper(SynthesizedSwitch sw) {
-        MethodVisitor mv = cv.visitMethod(
-                AsmSupport.syntheticHelperAccess(isInterface), sw.methodName(), sw.descriptor(), null, null);
+        MethodVisitor mv = cv.visitMethod(helperAccess(), sw.methodName(), sw.descriptor(), null, null);
         if (mv == null) {
             return;
         }
@@ -78,7 +76,7 @@ final class SwitchBootstrapEmitter {
         mv.visitVarInsn(Opcodes.ILOAD, restartSlot);
         mv.visitJumpInsn(Opcodes.IFLT, throwBounds);
         mv.visitVarInsn(Opcodes.ILOAD, restartSlot);
-        AsmSupport.pushInt(mv, labels.length);
+        PrimitiveSwitchSupport.pushInt(mv, labels.length);
         mv.visitJumpInsn(Opcodes.IF_ICMPLE, boundsOk);
 
         mv.visitLabel(throwBounds);
@@ -182,7 +180,7 @@ final class SwitchBootstrapEmitter {
         if (label instanceof Integer intVal) {
             needsIntLabelEqHelper = true;
             mv.visitVarInsn(Opcodes.ALOAD, 0);
-            AsmSupport.pushInt(mv, intVal);
+            PrimitiveSwitchSupport.pushInt(mv, intVal);
             mv.visitMethodInsn(
                     Opcodes.INVOKESTATIC, thisClass, "$jabel$intLabelEq", "(Ljava/lang/Object;I)Z", isInterface);
             mv.visitJumpInsn(Opcodes.IFEQ, nextCase);
@@ -291,17 +289,12 @@ final class SwitchBootstrapEmitter {
     }
 
     private static void emitReturnIndex(MethodVisitor mv, int index) {
-        AsmSupport.pushInt(mv, index);
+        PrimitiveSwitchSupport.pushInt(mv, index);
         mv.visitInsn(Opcodes.IRETURN);
     }
 
     private void emitIntLabelEqHelper() {
-        MethodVisitor mv = cv.visitMethod(
-                AsmSupport.syntheticHelperAccess(isInterface),
-                "$jabel$intLabelEq",
-                "(Ljava/lang/Object;I)Z",
-                null,
-                null);
+        MethodVisitor mv = cv.visitMethod(helperAccess(), "$jabel$intLabelEq", "(Ljava/lang/Object;I)Z", null, null);
         if (mv == null) {
             return;
         }
@@ -378,5 +371,11 @@ final class SwitchBootstrapEmitter {
             throw new IllegalStateException("Could not decode EnumDesc ConstantDynamic: " + cd);
         }
         return new EnumConstantRef(classBinaryName.replace('.', '/'), constantName);
+    }
+
+    private int helperAccess() {
+        // Interfaces in Java 8 forbid private methods; public synthetic is valid in Java 8 interface bytecode.
+        int visibility = isInterface ? Opcodes.ACC_PUBLIC : Opcodes.ACC_PRIVATE;
+        return visibility | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC;
     }
 }

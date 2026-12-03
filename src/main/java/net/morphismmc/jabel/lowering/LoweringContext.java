@@ -4,9 +4,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Consumer;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import net.morphismmc.jabel.config.JabelConfig;
+import net.morphismmc.jabel.log.JabelLogger;
 import org.jetbrains.annotations.Unmodifiable;
 import org.jspecify.annotations.Nullable;
 
@@ -20,17 +21,21 @@ public final class LoweringContext {
     private static final String UNKNOWN_SUPER = "";
 
     private final JabelConfig config;
-    private final Consumer<String> warningReporter;
+    private final JabelLogger logger;
     private final @Nullable Function<String, @Nullable String> superclassResolver;
     private final Map<String, List<String>> sealedPermittedSubclasses = new ConcurrentHashMap<>();
     private final Map<String, String> knownSuperClasses = new ConcurrentHashMap<>();
+    private final AtomicInteger classesScanned = new AtomicInteger();
+    private final AtomicInteger classesLowered = new AtomicInteger();
+    private final AtomicInteger classesVersionClampedOnly = new AtomicInteger();
+    private final AtomicInteger classesUntouched = new AtomicInteger();
 
     public LoweringContext(
             JabelConfig config,
-            @Nullable Consumer<String> warningReporter,
+            @Nullable JabelLogger logger,
             @Nullable Function<String, @Nullable String> superclassResolver) {
         this.config = Objects.requireNonNull(config, "config");
-        this.warningReporter = warningReporter != null ? warningReporter : msg -> {};
+        this.logger = logger != null ? logger : JabelLogger.noop();
         this.superclassResolver = superclassResolver;
     }
 
@@ -38,10 +43,35 @@ public final class LoweringContext {
         return config;
     }
 
-    public void reportWarning(String message) {
-        if (!message.isEmpty()) {
-            warningReporter.accept(message);
+    public JabelLogger logger() {
+        return logger;
+    }
+
+    public void recordClassProcessed(boolean lowered, boolean versionClamped) {
+        classesScanned.incrementAndGet();
+        if (lowered) {
+            classesLowered.incrementAndGet();
+        } else if (versionClamped) {
+            classesVersionClampedOnly.incrementAndGet();
+        } else {
+            classesUntouched.incrementAndGet();
         }
+    }
+
+    public int classesScanned() {
+        return classesScanned.get();
+    }
+
+    public int classesLowered() {
+        return classesLowered.get();
+    }
+
+    public int classesVersionClampedOnly() {
+        return classesVersionClampedOnly.get();
+    }
+
+    public int classesUntouched() {
+        return classesUntouched.get();
     }
 
     public void recordKnownClass(String internalName, String superInternalName) {
@@ -65,16 +95,20 @@ public final class LoweringContext {
             if (resolved != null) {
                 String normalized = normalizeSuperName(resolved);
                 knownSuperClasses.put(internalName, normalized);
+                logger.trace("Resolved superclass for {} -> {}", internalName, normalized);
                 return normalized;
             }
             knownSuperClasses.putIfAbsent(internalName, UNKNOWN_SUPER);
+            logger.trace("Could not resolve superclass for {}", internalName);
         }
         return null;
     }
 
     public void recordSealedPermittedSubclasses(String ownerInternalName, List<String> permittedInternalNames) {
         if (!permittedInternalNames.isEmpty()) {
-            sealedPermittedSubclasses.put(ownerInternalName, List.copyOf(permittedInternalNames));
+            List<String> copy = List.copyOf(permittedInternalNames);
+            sealedPermittedSubclasses.put(ownerInternalName, copy);
+            logger.trace("Recorded {} permitted subclass(es) for sealed type {}", copy.size(), ownerInternalName);
         }
     }
 

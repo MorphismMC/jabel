@@ -40,11 +40,18 @@ final class SealedTypeFeature implements LanguageFeature, BytecodeLowerer {
     @Override
     public ClassVisitor createVisitor(ClassVisitor delegate, ClassMetadata metadata, LoweringContext context) {
         if (!context.config().keepSealedMetadata()) {
+            context.logger().trace("SealedTypeFeature: stripping PermittedSubclasses from {}", metadata.name());
             return new StripPermittedSubclassesVisitor(delegate);
         }
         // keep-sealed-metadata=true: javac may omit PermittedSubclasses when target is JDK 8, so synthesize it from
         // context
-        return new PreservePermittedSubclassesVisitor(delegate, context.permittedSubclassesOf(metadata.name()));
+        List<String> permitted = context.permittedSubclassesOf(metadata.name());
+        context.logger()
+                .trace(
+                        "SealedTypeFeature: preserving {} permitted subclass(es) on {}",
+                        permitted.size(),
+                        metadata.name());
+        return new PreservePermittedSubclassesVisitor(delegate, permitted);
     }
 
     private static final class StripPermittedSubclassesVisitor extends ClassVisitor {

@@ -6,8 +6,10 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import org.jetbrains.annotations.Unmodifiable;
 import org.jspecify.annotations.Nullable;
 import org.objectweb.asm.Attribute;
@@ -26,8 +28,18 @@ public final class ClassMetadata {
 
     private static final int CONSTANT_UTF8 = 1;
     private static final int CONSTANT_CLASS = 7;
+    private static final Map<String, byte[]> TYPE_PREFIX_CACHE = new ConcurrentHashMap<>();
 
-    private final ClassReader reader;
+    private static final class ConstantPoolIndex {
+        final Set<String> classes;
+        final int[] utf8Offsets;
+
+        ConstantPoolIndex(Set<String> classes, int[] utf8Offsets) {
+            this.classes = classes;
+            this.utf8Offsets = utf8Offsets;
+        }
+    }
+
     private final byte[] classBytes;
     private final int version;
     private final int access;
@@ -35,10 +47,10 @@ public final class ClassMetadata {
     private final String superName;
     private final Set<String> attributes;
     private final Set<String> referencedClasses;
+    private final int[] utf8Offsets;
     private final List<MethodHeader> methods;
 
     private ClassMetadata(
-            ClassReader reader,
             byte[] classBytes,
             int version,
             int access,
@@ -46,8 +58,8 @@ public final class ClassMetadata {
             String superName,
             Set<String> attributes,
             Set<String> referencedClasses,
+            int[] utf8Offsets,
             List<MethodHeader> methods) {
-        this.reader = reader;
         this.classBytes = classBytes;
         this.version = version;
         this.access = access;
@@ -55,6 +67,7 @@ public final class ClassMetadata {
         this.superName = superName;
         this.attributes = attributes;
         this.referencedClasses = referencedClasses;
+        this.utf8Offsets = utf8Offsets;
         this.methods = methods;
     }
 
@@ -63,10 +76,10 @@ public final class ClassMetadata {
     }
 
     static ClassMetadata scan(ClassReader reader, byte[] classBytes) {
-        Set<String> referencedClasses = scanClassConstants(reader, classBytes);
+        ConstantPoolIndex cp = scanConstantPool(reader, classBytes);
         Scanner scanner = new Scanner();
         reader.accept(scanner, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
-        return scanner.build(reader, classBytes, referencedClasses);
+        return scanner.build(classBytes, cp);
     }
 
     public int version() {
@@ -110,14 +123,10 @@ public final class ClassMetadata {
         if (referencedClasses.contains(internalName)) {
             return true;
         }
-        byte[] prefix = ("L" + internalName).getBytes(StandardCharsets.ISO_8859_1);
-        int itemCount = reader.getItemCount();
-        for (int i = 1; i < itemCount; i++) {
-            int offset = reader.getItem(i);
-            if (offset <= 0 || (classBytes[offset - 1] & 0xFF) != CONSTANT_UTF8) {
-                continue;
-            }
-            int len = reader.readUnsignedShort(offset);
+        byte[] prefix = TYPE_PREFIX_CACHE.computeIfAbsent(
+                internalName, name -> ("L" + name).getBytes(StandardCharsets.ISO_8859_1));
+        for (int offset : utf8Offsets) {
+            int len = ((classBytes[offset] & 0xFF) << 8) | (classBytes[offset + 1] & 0xFF);
             if (len <= prefix.length) {
                 continue;
             }
@@ -134,23 +143,38 @@ public final class ClassMetadata {
         return methods;
     }
 
-    private static Set<String> scanClassConstants(ClassReader reader, byte[] classBytes) {
+    private static ConstantPoolIndex scanConstantPool(ClassReader reader, byte[] classBytes) {
         int itemCount = reader.getItemCount();
         Set<String> classes = new HashSet<>();
+        int[] utf8Buf = new int[Math.min(itemCount, 64)];
+        int utf8Count = 0;
         char[] charBuffer = new char[reader.getMaxStringLength()];
         for (int i = 1; i < itemCount; i++) {
             int offset = reader.getItem(i);
-            if (offset > 0 && (classBytes[offset - 1] & 0xFF) == CONSTANT_CLASS) {
+            if (offset <= 0) {
+                continue;
+            }
+            int tag = classBytes[offset - 1] & 0xFF;
+            if (tag == CONSTANT_CLASS) {
                 classes.add(reader.readUTF8(offset, charBuffer));
+            } else if (tag == CONSTANT_UTF8) {
+                int len = ((classBytes[offset] & 0xFF) << 8) | (classBytes[offset + 1] & 0xFF);
+                if (len >= 3) {
+                    if (utf8Count == utf8Buf.length) {
+                        utf8Buf = Arrays.copyOf(utf8Buf, utf8Buf.length * 2);
+                    }
+                    utf8Buf[utf8Count++] = offset;
+                }
             }
         }
-        return Collections.unmodifiableSet(classes);
+        return new ConstantPoolIndex(Set.copyOf(classes), Arrays.copyOf(utf8Buf, utf8Count));
     }
 
     private static boolean containsTypeDescriptor(byte[] bytes, int start, int end, byte[] prefix) {
+        byte first = prefix[0];
         int lastStart = end - prefix.length - 1;
         for (int i = start; i <= lastStart; i++) {
-            if (Arrays.equals(bytes, i, i + prefix.length, prefix, 0, prefix.length)) {
+            if (bytes[i] == first && Arrays.equals(bytes, i + 1, i + prefix.length, prefix, 1, prefix.length)) {
                 byte next = bytes[i + prefix.length];
                 if (next == ';' || next == '<') {
                     return true;
@@ -211,16 +235,16 @@ public final class ClassMetadata {
             return null;
         }
 
-        ClassMetadata build(ClassReader reader, byte[] classBytes, Set<String> referencedClasses) {
+        ClassMetadata build(byte[] classBytes, ConstantPoolIndex cp) {
             return new ClassMetadata(
-                    reader,
                     classBytes,
                     version,
                     access,
                     Objects.requireNonNull(name),
                     Objects.requireNonNull(superName),
                     Collections.unmodifiableSet(attributes),
-                    referencedClasses,
+                    cp.classes,
+                    cp.utf8Offsets,
                     List.copyOf(methods));
         }
     }

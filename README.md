@@ -107,7 +107,7 @@ javac --release 8 -processorpath jabel-2.0.0.jar "-Xplugin:jabel keep-sealed-met
 Available `-Xplugin:jabel` options (pass via `options.compilerArgs.add("-Xplugin:jabel ...")` in Gradle or `<compilerArgs><arg>-Xplugin:jabel ...</arg></compilerArgs>` in Maven):
 
 - `keep-sealed-metadata` (or `keep-sealed-metadata=true`): preserve `PermittedSubclasses` on sealed types instead of stripping it
-- `debug` (or `debug=true`): print the initialization summary
+- `log=<off|error|warn|info|debug|trace>` (default: `warn`): control Jabel's per-compilation logging verbosity; `-Djabel.log=<level>` can also be passed as a JVM system property fallback (`-Xplugin:jabel log=...` takes precedence)
 
 ## Supported Syntax
 

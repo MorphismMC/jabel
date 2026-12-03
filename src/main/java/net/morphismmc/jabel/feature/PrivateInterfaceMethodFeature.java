@@ -2,13 +2,12 @@ package net.morphismmc.jabel.feature;
 
 import java.util.LinkedHashSet;
 import java.util.Set;
-import java.util.function.UnaryOperator;
-import net.morphismmc.jabel.lowering.AsmSupport;
 import net.morphismmc.jabel.lowering.BytecodeLowerer;
 import net.morphismmc.jabel.lowering.ClassMetadata;
 import net.morphismmc.jabel.lowering.LoweringContext;
 import org.jspecify.annotations.Nullable;
 import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.ConstantDynamic;
 import org.objectweb.asm.Handle;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
@@ -54,6 +53,11 @@ final class PrivateInterfaceMethodFeature implements LanguageFeature, BytecodeLo
                 privateMethods.add(new MethodKey(m.name(), m.descriptor()));
             }
         }
+        context.logger()
+                .trace(
+                        "PrivateInterfaceMethodFeature: promoting {} private method(s) in {}",
+                        privateMethods.size(),
+                        metadata.name());
         return new PrivateInterfaceMethodClassVisitor(delegate, metadata.name(), privateMethods);
     }
 
@@ -99,21 +103,12 @@ final class PrivateInterfaceMethodFeature implements LanguageFeature, BytecodeLo
 
                 @Override
                 public void visitInvokeDynamicInsn(String indyName, String indyDesc, Handle bsm, Object... bsmArgs) {
-                    Object[] rewritten = AsmSupport.rewriteConstants(
-                            bsmArgs,
-                            UnaryOperator.identity(),
-                            PrivateInterfaceMethodClassVisitor.this::rewriteHandle,
-                            UnaryOperator.identity());
-                    super.visitInvokeDynamicInsn(indyName, indyDesc, rewriteHandle(bsm), rewritten);
+                    super.visitInvokeDynamicInsn(indyName, indyDesc, rewriteHandle(bsm), rewriteConstants(bsmArgs));
                 }
 
                 @Override
                 public void visitLdcInsn(Object value) {
-                    super.visitLdcInsn(AsmSupport.rewriteConstant(
-                            value,
-                            UnaryOperator.identity(),
-                            PrivateInterfaceMethodClassVisitor.this::rewriteHandle,
-                            UnaryOperator.identity()));
+                    super.visitLdcInsn(rewriteConstant(value));
                 }
             };
         }
@@ -124,6 +119,29 @@ final class PrivateInterfaceMethodFeature implements LanguageFeature, BytecodeLo
                 return new Handle(tag, h.getOwner(), prefix + h.getName(), h.getDesc(), true);
             }
             return h;
+        }
+
+        private Object[] rewriteConstants(Object[] values) {
+            Object[] rewritten = new Object[values.length];
+            for (int i = 0; i < values.length; i++) {
+                rewritten[i] = rewriteConstant(values[i]);
+            }
+            return rewritten;
+        }
+
+        private Object rewriteConstant(Object value) {
+            if (value instanceof Handle handle) {
+                return rewriteHandle(handle);
+            }
+            if (value instanceof ConstantDynamic condy) {
+                Object[] args = new Object[condy.getBootstrapMethodArgumentCount()];
+                for (int i = 0; i < args.length; i++) {
+                    args[i] = rewriteConstant(condy.getBootstrapMethodArgument(i));
+                }
+                return new ConstantDynamic(
+                        condy.getName(), condy.getDescriptor(), rewriteHandle(condy.getBootstrapMethod()), args);
+            }
+            return value;
         }
     }
 }

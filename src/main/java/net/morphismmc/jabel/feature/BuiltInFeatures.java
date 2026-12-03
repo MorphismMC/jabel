@@ -1,7 +1,6 @@
 package net.morphismmc.jabel.feature;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -44,8 +43,8 @@ public final class BuiltInFeatures {
                 lowerers.add(lowerer);
             }
         }
-        FEATURE_NAMES = Collections.unmodifiableSet(names);
-        PHANTOM_SYMBOLS = Collections.unmodifiableSet(phantoms);
+        FEATURE_NAMES = Set.copyOf(names);
+        PHANTOM_SYMBOLS = Set.copyOf(phantoms);
         LOWERERS = List.copyOf(lowerers);
     }
 

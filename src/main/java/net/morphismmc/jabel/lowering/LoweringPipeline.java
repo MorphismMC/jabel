@@ -3,6 +3,8 @@ package net.morphismmc.jabel.lowering;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import net.morphismmc.jabel.log.JabelLogger;
+import net.morphismmc.jabel.log.LogLevel;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
@@ -29,7 +31,9 @@ public final class LoweringPipeline {
         ClassMetadata metadata = ClassMetadata.scan(reader, classBytes);
         context.recordKnownClass(metadata.name(), metadata.superName());
 
-        boolean versionNeedsClamp = (metadata.version() & 0xFFFF) > Opcodes.V1_8;
+        JabelLogger logger = context.logger();
+        int origMajor = metadata.version() & 0xFFFF;
+        boolean versionNeedsClamp = origMajor > (Opcodes.V1_8 & 0xFFFF);
 
         List<BytecodeLowerer> activeForClass = new ArrayList<>();
         boolean needsFrames = false;
@@ -41,28 +45,54 @@ public final class LoweringPipeline {
         }
 
         if (!versionNeedsClamp && activeForClass.isEmpty()) {
+            context.recordClassProcessed(false, false);
+            logger.trace("Skipped {} (v{}, no lowering needed)", metadata.name(), origMajor);
             return classBytes;
         }
 
         ClassWriter writer =
                 needsFrames ? new HierarchyAwareClassWriter(ClassWriter.COMPUTE_FRAMES, context) : new ClassWriter(0);
 
+        boolean debugEnabled = logger.isEnabled(LogLevel.DEBUG);
+        List<String> appliedNames = debugEnabled ? new ArrayList<>(activeForClass.size()) : List.of();
+        boolean anyLowererApplied = false;
         ClassVisitor chain = versionNeedsClamp ? new ClassVersionClampVisitor(Opcodes.V1_8, writer) : writer;
         for (int i = activeForClass.size() - 1; i >= 0; i--) {
-            ClassVisitor next = activeForClass.get(i).createVisitor(chain, metadata, context);
+            BytecodeLowerer lowerer = activeForClass.get(i);
+            ClassVisitor next = lowerer.createVisitor(chain, metadata, context);
             if (next != null) {
                 chain = next;
+                anyLowererApplied = true;
+                if (debugEnabled) {
+                    appliedNames.add(lowerer.name());
+                }
             }
         }
 
         if (chain == writer) {
             // Every active lowerer produced a no-op visitor (e.g. a warning-only check) and the
             // version needs no clamp — return the input as-is instead of paying for a full rewrite.
+            context.recordClassProcessed(false, false);
+            logger.trace("Skipped rewrite of {} (v{}, lowerers returned no-op)", metadata.name(), origMajor);
             return classBytes;
         }
 
         reader.accept(chain, needsFrames ? ClassReader.EXPAND_FRAMES : 0);
-        return writer.toByteArray();
+        byte[] lowered = writer.toByteArray();
+        context.recordClassProcessed(anyLowererApplied, versionNeedsClamp);
+        if (debugEnabled) {
+            int targetMajor = versionNeedsClamp ? (Opcodes.V1_8 & 0xFFFF) : origMajor;
+            logger.debug(
+                    "Lowered {} (v{} -> v{}, lowerers=[{}], frames={}, {} -> {} bytes)",
+                    metadata.name(),
+                    origMajor,
+                    targetMajor,
+                    String.join(", ", appliedNames),
+                    needsFrames,
+                    classBytes.length,
+                    lowered.length);
+        }
+        return lowered;
     }
 
     private static final class ClassVersionClampVisitor extends ClassVisitor {

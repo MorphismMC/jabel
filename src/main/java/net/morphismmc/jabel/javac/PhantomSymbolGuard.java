@@ -10,13 +10,17 @@ import com.sun.source.util.TreePath;
 import com.sun.source.util.TreePathScanner;
 import com.sun.source.util.Trees;
 import java.io.IOException;
-import java.util.HashSet;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.TypeElement;
+import javax.lang.model.type.DeclaredType;
+import javax.lang.model.type.TypeMirror;
 import javax.lang.model.util.Elements;
 import javax.tools.Diagnostic;
+import net.morphismmc.jabel.lowering.LoweringContext;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -32,6 +36,8 @@ final class PhantomSymbolGuard extends TreePathScanner<Void, @Nullable Void> {
     private final Set<String> phantomBinaryNames;
     private final Set<String> phantomCanonicalPrefixes;
     private final Set<String> phantomOnlyPackages;
+    private final LoweringContext loweringContext;
+    private final boolean collectSealed;
     private @Nullable CharSequence sourceText;
     private boolean insideImport;
 
@@ -40,21 +46,24 @@ final class PhantomSymbolGuard extends TreePathScanner<Void, @Nullable Void> {
             Elements elements,
             CompilationUnitTree compilationUnit,
             Set<String> phantomBinaryNames,
-            Set<String> phantomOnlyPackages) {
+            Set<String> phantomCanonicalPrefixes,
+            Set<String> phantomOnlyPackages,
+            LoweringContext loweringContext) {
         this.trees = trees;
         this.elements = elements;
         this.compilationUnit = compilationUnit;
         this.phantomBinaryNames = phantomBinaryNames;
+        this.phantomCanonicalPrefixes = phantomCanonicalPrefixes;
         this.phantomOnlyPackages = phantomOnlyPackages;
-        this.phantomCanonicalPrefixes = new HashSet<>();
-        for (String binary : phantomBinaryNames) {
-            phantomCanonicalPrefixes.add(binary);
-            phantomCanonicalPrefixes.add(binary.replace('$', '.'));
-        }
+        this.loweringContext = loweringContext;
+        this.collectSealed = loweringContext.config().keepSealedMetadata();
     }
 
     @Override
     public Void visitImport(ImportTree node, @Nullable Void unused) {
+        if (phantomBinaryNames.isEmpty()) {
+            return null;
+        }
         String target = node.getQualifiedIdentifier().toString();
         for (String prefix : phantomCanonicalPrefixes) {
             if (target.equals(prefix) || target.startsWith(prefix + ".")) {
@@ -82,6 +91,7 @@ final class PhantomSymbolGuard extends TreePathScanner<Void, @Nullable Void> {
 
     @Override
     public Void visitClass(ClassTree node, @Nullable Void unused) {
+        recordClassMetadata();
         scan(node.getModifiers(), null);
         scan(node.getTypeParameters(), null);
         if (node.getKind() != Tree.Kind.RECORD) {
@@ -95,7 +105,7 @@ final class PhantomSymbolGuard extends TreePathScanner<Void, @Nullable Void> {
 
     @Override
     public Void visitIdentifier(IdentifierTree node, @Nullable Void unused) {
-        if (!insideImport) {
+        if (!insideImport && !phantomBinaryNames.isEmpty()) {
             checkCurrentNode(node);
         }
         return super.visitIdentifier(node, null);
@@ -103,10 +113,36 @@ final class PhantomSymbolGuard extends TreePathScanner<Void, @Nullable Void> {
 
     @Override
     public Void visitMemberSelect(MemberSelectTree node, @Nullable Void unused) {
-        if (!insideImport) {
+        if (!insideImport && !phantomBinaryNames.isEmpty()) {
             checkCurrentNode(node);
         }
         return super.visitMemberSelect(node, null);
+    }
+
+    private void recordClassMetadata() {
+        Element el = trees.getElement(getCurrentPath());
+        if (!(el instanceof TypeElement te)) {
+            return;
+        }
+        String internalName = elements.getBinaryName(te).toString().replace('.', '/');
+        TypeMirror superMirror = te.getSuperclass();
+        if (superMirror instanceof DeclaredType dt && dt.asElement() instanceof TypeElement superTe) {
+            String superInternal = elements.getBinaryName(superTe).toString().replace('.', '/');
+            loweringContext.recordKnownClass(internalName, superInternal);
+        }
+        if (collectSealed) {
+            List<? extends TypeMirror> permitted = te.getPermittedSubclasses();
+            if (!permitted.isEmpty()) {
+                List<String> permittedNames = new ArrayList<>(permitted.size());
+                for (TypeMirror pm : permitted) {
+                    if (pm instanceof DeclaredType pdt && pdt.asElement() instanceof TypeElement pte) {
+                        permittedNames.add(
+                                elements.getBinaryName(pte).toString().replace('.', '/'));
+                    }
+                }
+                loweringContext.recordSealedPermittedSubclasses(internalName, permittedNames);
+            }
+        }
     }
 
     private void checkCurrentNode(Tree node) {
@@ -168,6 +204,12 @@ final class PhantomSymbolGuard extends TreePathScanner<Void, @Nullable Void> {
     }
 
     private void reportPhantomUsage(Tree node, String binaryName) {
+        loweringContext
+                .logger()
+                .debug(
+                        "Blocked direct phantom symbol reference '{}' in {}",
+                        binaryName,
+                        compilationUnit.getSourceFile().getName());
         trees.printMessage(
                 Diagnostic.Kind.ERROR,
                 "Cannot directly reference '" + binaryName + "' when targeting Java 8 with Jabel",

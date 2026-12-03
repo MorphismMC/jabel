@@ -1,7 +1,6 @@
 package net.morphismmc.jabel.feature.pattern;
 
 import java.util.Map;
-import net.morphismmc.jabel.lowering.AsmSupport;
 import org.jspecify.annotations.Nullable;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.Label;
@@ -41,8 +40,7 @@ final class ExactConversionEmitter {
     }
 
     private void emitExactConversionHelper(String methodName, String descriptor) {
-        MethodVisitor mv = cv.visitMethod(
-                AsmSupport.syntheticHelperAccess(isInterface), HELPER_PREFIX + methodName, descriptor, null, null);
+        MethodVisitor mv = cv.visitMethod(helperAccess(), HELPER_PREFIX + methodName, descriptor, null, null);
         if (mv == null) {
             return;
         }
@@ -208,7 +206,7 @@ final class ExactConversionEmitter {
     private void emitNegZeroHelper(boolean isDouble) {
         String name = HELPER_PREFIX + (isDouble ? "isNegZeroD" : "isNegZeroF");
         String desc = isDouble ? "(D)Z" : "(F)Z";
-        MethodVisitor mv = cv.visitMethod(AsmSupport.syntheticHelperAccess(isInterface), name, desc, null, null);
+        MethodVisitor mv = cv.visitMethod(helperAccess(), name, desc, null, null);
         if (mv == null) {
             return;
         }
@@ -233,5 +231,11 @@ final class ExactConversionEmitter {
         mv.visitInsn(Opcodes.IRETURN);
         mv.visitMaxs(0, 0);
         mv.visitEnd();
+    }
+
+    private int helperAccess() {
+        // Interfaces in Java 8 forbid private methods; public synthetic is valid in Java 8 interface bytecode.
+        int visibility = isInterface ? Opcodes.ACC_PUBLIC : Opcodes.ACC_PRIVATE;
+        return visibility | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC;
     }
 }

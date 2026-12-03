@@ -53,21 +53,27 @@ final class CompactMainFeature implements LanguageFeature, BytecodeLowerer {
         return switch (action) {
             case NONE -> null;
             case WARN_SIGNATURE_COLLISION -> {
-                context.reportWarning("[jabel] Possible entry point in '"
-                        + metadata.name().replace('/', '.')
-                        + "' cannot be adapted due to a signature collision with main(String[]); "
-                        + "it cannot be used as an entry point on a JVM below Java 25.");
+                context.logger()
+                        .warn(
+                                "Possible entry point in '{}' cannot be adapted due to a signature collision with"
+                                        + " main(String[]); it cannot be used as an entry point on a JVM below Java"
+                                        + " 25.",
+                                metadata.name().replace('/', '.'));
                 yield null;
             }
             case WARN_NO_DEFAULT_CONSTRUCTOR -> {
-                context.reportWarning("[jabel] Possible entry point in '"
-                        + metadata.name().replace('/', '.')
-                        + "' cannot be adapted because no instantiable no-arg constructor was found; "
-                        + "it cannot be used as an entry point on a JVM below Java 25.");
+                context.logger()
+                        .warn(
+                                "Possible entry point in '{}' cannot be adapted because no instantiable no-arg"
+                                        + " constructor was found; it cannot be used as an entry point on a JVM below"
+                                        + " Java 25.",
+                                metadata.name().replace('/', '.'));
                 yield null;
             }
-            case PROMOTE_STATIC_MAIN_ARGS, BRIDGE_STATIC_MAIN, BRIDGE_INSTANCE_MAIN ->
-                new CompactMainClassVisitor(delegate, metadata.name(), action);
+            case PROMOTE_STATIC_MAIN_ARGS, BRIDGE_STATIC_MAIN, BRIDGE_INSTANCE_MAIN -> {
+                context.logger().trace("CompactMainFeature: {} on {}", action, metadata.name());
+                yield new CompactMainClassVisitor(delegate, metadata.name(), action);
+            }
         };
     }
 

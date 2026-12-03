@@ -10,6 +10,14 @@ import org.objectweb.asm.ClassVisitor;
 public interface BytecodeLowerer {
 
     /**
+     * Human-readable name for diagnostics and logging.
+     */
+    @Contract(pure = true)
+    default String name() {
+        return getClass().getSimpleName();
+    }
+
+    /**
      * Fast predicate indicating whether the scanned class may require bytecode lowering.
      */
     @Contract(pure = true)

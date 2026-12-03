@@ -3,6 +3,7 @@ package net.morphismmc.jabel;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.StringWriter;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -27,7 +28,10 @@ import javax.tools.ToolProvider;
 public final class InMemoryCompilerHarness {
 
     public record CompilationResult(
-            boolean success, List<Diagnostic<? extends JavaFileObject>> diagnostics, Map<String, byte[]> classes) {
+            boolean success,
+            List<Diagnostic<? extends JavaFileObject>> diagnostics,
+            Map<String, byte[]> classes,
+            String output) {
         public String formattedDiagnostics() {
             StringBuilder sb = new StringBuilder();
             for (Diagnostic<? extends JavaFileObject> d : diagnostics) {
@@ -110,9 +114,11 @@ public final class InMemoryCompilerHarness {
             options.add("-Xplugin:jabel " + String.join(" ", pluginArgs));
         }
 
-        JavaCompiler.CompilationTask task = compiler.getTask(null, memFm, diagnostics, options, null, compilationUnits);
+        StringWriter compilerOut = new StringWriter();
+        JavaCompiler.CompilationTask task =
+                compiler.getTask(compilerOut, memFm, diagnostics, options, null, compilationUnits);
         boolean ok = Boolean.TRUE.equals(task.call());
-        return new CompilationResult(ok, diagnostics.getDiagnostics(), outputClasses);
+        return new CompilationResult(ok, diagnostics.getDiagnostics(), outputClasses, compilerOut.toString());
     }
 
     public static CompilationResult compileAndAudit(Map<String, String> sources, String... pluginArgs) {

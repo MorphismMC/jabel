@@ -1,18 +1,12 @@
 package net.morphismmc.jabel.javac;
 
-import static net.morphismmc.jabel.javac.JavacInternals.*;
-
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
+import net.morphismmc.jabel.javac.JavacInternals.FeatureHandle;
+import net.morphismmc.jabel.log.JabelLogger;
 
 /**
  * Per-compilation patches over {@code com.sun.tools.javac.*} singletons and cached feature flags
@@ -38,19 +32,14 @@ final class JavacFeaturePatches {
 
     private JavacFeaturePatches() {}
 
-    static void apply(JavacInternals javac, Set<String> unlockedFeatures, Set<String> phantomOnlyPackages) {
+    static void apply(
+            JavacInternals javac, Set<String> unlockedFeatures, Set<String> phantomOnlyPackages, JabelLogger logger) {
         Map<String, FeatureHandle> features = javac.features();
         if (unlockedFeatures.contains("IMPLICIT_CLASSES") && features.containsKey("IMPLICIT_CLASSES")) {
-            if (!installNoModuleExports(javac, javaBaseExportedPackages(phantomOnlyPackages))) {
-                javac.warn("Jabel could not patch implicit java.base exports on this javac build;"
-                        + " compact source files may require explicit imports");
-            }
+            javac.hookNoModuleExports(javaBaseExportedPackages(phantomOnlyPackages), logger);
         }
         if (unlockedFeatures.contains("PRIMITIVE_PATTERNS") && features.containsKey("PRIMITIVE_PATTERNS")) {
-            if (!installTransPatternsMinTarget(javac, "JDK1_23")) {
-                javac.warn("Jabel could not raise TransPatterns target on this javac build;"
-                        + " primitive pattern switches may fail under --release 8");
-            }
+            javac.hookTransPatternsMinTarget("JDK1_23", logger);
         }
         Map<String, Boolean> flagValues = new HashMap<>();
         CACHED_FLAGS.forEach((fieldName, flag) -> {
@@ -58,18 +47,7 @@ final class JavacFeaturePatches {
                 flagValues.put(fieldName, flag.value());
             }
         });
-        if (!flagValues.isEmpty()) {
-            for (Object component : javac.liveComponents()) {
-                forEachJavacField(component, f -> {
-                    if (f.getType() == boolean.class) {
-                        Boolean val = flagValues.get(f.getName());
-                        if (val != null) {
-                            setField(open(f), component, val);
-                        }
-                    }
-                });
-            }
-        }
+        javac.patchCachedBooleanFlags(flagValues, logger);
     }
 
     /**
@@ -85,105 +63,5 @@ final class JavacFeaturePatches {
             }
         });
         return packages;
-    }
-
-    @SuppressWarnings("EnumOrdinal") // Target enum ordinals define javac's version ordering
-    private static boolean installTransPatternsMinTarget(JavacInternals javac, String minTargetName) {
-        try {
-            Class<?> targetCls = javac.loadClass("com.sun.tools.javac.jvm.Target");
-            Enum<?> minConst = enumMap(targetCls).get(minTargetName);
-            if (minConst == null) {
-                return false;
-            }
-            Field defField = findField(targetCls, "DEFAULT");
-            Object defVal = defField != null ? open(defField).get(null) : null;
-            Object chosen = defVal instanceof Enum<?> def
-                            && def.getDeclaringClass() == minConst.getDeclaringClass()
-                            && def.ordinal() >= minConst.ordinal()
-                    ? def
-                    : minConst;
-            Class<?> tpCls = javac.loadClass("com.sun.tools.javac.comp.TransPatterns");
-            Field targetField = requireField(tpCls, "target");
-            return javac.hookSingleton(tpCls, "transPatternsKey", instance -> setField(targetField, instance, chosen));
-        } catch (ReflectiveOperationException | LinkageError e) {
-            return false;
-        }
-    }
-
-    private static boolean installNoModuleExports(JavacInternals javac, List<String> packages) {
-        try {
-            Class<?> symtabCls = javac.loadClass("com.sun.tools.javac.code.Symtab");
-            return javac.hookSingleton(symtabCls, "symtabKey", symtab -> exportIfNoModule(javac, symtab, packages));
-        } catch (ReflectiveOperationException | LinkageError e) {
-            return false;
-        }
-    }
-
-    @SuppressWarnings({"ReferenceEquality", "unchecked", "EmptyCatch"})
-    private static void exportIfNoModule(JavacInternals javac, Object symtab, Collection<String> packages) {
-        try {
-            Class<?> symtabCls = javac.loadClass("com.sun.tools.javac.code.Symtab");
-            Class<?> modSym = javac.loadClass("com.sun.tools.javac.code.Symbol$ModuleSymbol");
-            Class<?> pkgSymCls = javac.loadClass("com.sun.tools.javac.code.Symbol$PackageSymbol");
-            Class<?> nameCls = javac.loadClass("com.sun.tools.javac.util.Name");
-            Class<?> namesCls = javac.loadClass("com.sun.tools.javac.util.Names");
-            Class<?> listCls = javac.loadClass("com.sun.tools.javac.util.List");
-            Class<?> dirCls = javac.loadClass("com.sun.tools.javac.code.Directive$ExportsDirective");
-
-            Object jb = getField(requireField(symtabCls, "java_base"), symtab);
-            Object nm = getField(requireField(symtabCls, "noModule"), symtab);
-            Object namesObj = getField(requireField(symtabCls, "names"), symtab);
-            if (jb == null || jb != nm || namesObj == null) {
-                return;
-            }
-            Map<Object, Object> modMap = (Map<Object, Object>) getField(requireField(symtabCls, "modules"), symtab);
-            Object nmName = getField(requireField(modSym, "name"), nm);
-            if (modMap != null && nmName != null) {
-                modMap.putIfAbsent(nmName, nm);
-            }
-            Field readModulesField = requireField(modSym, "readModules");
-            Set<Object> existingReads = (Set<Object>) getField(readModulesField, nm);
-            Set<Object> mutableReads = existingReads == null ? new HashSet<>() : new HashSet<>(existingReads);
-            mutableReads.add(nm);
-            setField(readModulesField, nm, mutableReads);
-
-            Field requiresField = requireField(modSym, "requires");
-            if (getField(requiresField, nm) == null) {
-                setField(requiresField, nm, Objects.requireNonNull(invoke(requireMethod(listCls, "nil"), null)));
-            }
-
-            Method fromString = requireMethod(namesCls, "fromString", String.class);
-            Method enterPackage = requireMethod(symtabCls, "enterPackage", modSym, nameCls);
-            Method complete = requireMethod(pkgSymCls, "complete");
-            Method exists = requireMethod(pkgSymCls, "exists");
-            Method listFrom = requireMethod(listCls, "from", Iterable.class);
-            Constructor<?> exportsCtor = open(dirCls.getDeclaredConstructor(pkgSymCls, listCls));
-
-            List<Object> directives = new ArrayList<>(packages.size());
-            for (String pkg : packages) {
-                try {
-                    Object pkgSym = invoke(enterPackage, symtab, nm, invoke(fromString, namesObj, pkg));
-                    if (pkgSym == null) {
-                        continue;
-                    }
-                    try {
-                        invoke(complete, pkgSym);
-                    } catch (MissingOpensException e) {
-                        throw e;
-                    } catch (RuntimeException ignored) {
-                    }
-                    if (Boolean.TRUE.equals(invoke(exists, pkgSym))) {
-                        directives.add(newInstance(exportsCtor, pkgSym, null));
-                    }
-                } catch (MissingOpensException e) {
-                    throw e;
-                } catch (RuntimeException ignored) {
-                }
-            }
-            setField(requireField(modSym, "exports"), nm, invoke(listFrom, null, directives));
-        } catch (ReflectiveOperationException | LinkageError e) {
-            javac.warn("Jabel could not patch implicit java.base exports on this javac build;"
-                    + " compact source files may require explicit imports");
-        }
     }
 }
