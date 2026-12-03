@@ -53,7 +53,7 @@ java {
 }
 
 dependencies {
-    annotationProcessor("net.morphismmc:jabel:2.0.0-SNAPSHOT")
+    annotationProcessor("net.morphismmc:jabel:2.0.0")
 }
 
 tasks.compileJava {
@@ -84,7 +84,7 @@ tasks.compileJava {
                     <path>
                         <groupId>net.morphismmc</groupId>
                         <artifactId>jabel</artifactId>
-                        <version>2.0.0-SNAPSHOT</version> <!-- x-release-please-version -->
+                        <version>2.0.0</version> <!-- x-release-please-version -->
                     </path>
                 </annotationProcessorPaths>
             </configuration>
