@@ -52,7 +52,7 @@ java {
 }
 
 dependencies {
-    annotationProcessor("net.morphismmc:jabel:2.0.0")
+    annotationProcessor("net.morphismmc:jabel:2.1.0")
 }
 
 tasks.compileJava {
@@ -84,7 +84,7 @@ tasks.compileJava {
                     <path>
                         <groupId>net.morphismmc</groupId>
                         <artifactId>jabel</artifactId>
-                        <version>2.0.0</version>
+                        <version>2.1.0</version>
                     </path>
                 </annotationProcessorPaths>
             </configuration>
@@ -100,7 +100,7 @@ Jabel auto-starts from `-processorpath` and accesses `javac` internals via shade
 
 <!-- x-release-please-start-version -->
 ```shell
-javac --release 8 -processorpath jabel-2.0.0.jar "-Xplugin:jabel keep-sealed-metadata" MyApp.java
+javac --release 8 -processorpath jabel-2.1.0.jar "-Xplugin:jabel keep-sealed-metadata" MyApp.java
 ```
 <!-- x-release-please-end -->
 
