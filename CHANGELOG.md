@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.0](https://github.com/morphismx/jabel/compare/v2.0.0...v2.1.0) (2026-12-04)
+
+
+### Features
+
+* add leveled per-compilation logging and consolidate javac internals ([1110d62](https://github.com/morphismx/jabel/commit/1110d62b9deff8eb6007265a049052790c5230eb))
+
 ## 2.0.0 (2026-12-03)
 
 
